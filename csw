@@ -375,6 +375,7 @@ table() { # table [color]
 			printf "  %-10s %-15s %-20s  %-15s %-20s  ", "ACCOUNT", "5-HOUR", "RESETS", "7-DAY", "RESETS"
 			if (scoped) printf "%-14s", "MODEL 7-DAY"
 			printf "\n"
+			if (NR == 0) print "  (no accounts yet: csw add NAME)"
 			for (i = 1; i <= NR; i++) {
 				split(row[i], f, "\t")
 				mark = (f[7] ~ /current/) ? "*" : " "

@@ -59,17 +59,20 @@ with a `csw.cmd` shim so it also works from cmd.exe. Same commands, same data la
 (`%USERPROFILE%\.local\share\claude-accounts` etc.), no `jq`/`curl`/`sh` needed.
 
 ```powershell
-irm https://raw.githubusercontent.com/ric-dg/csw/main/install.ps1 -OutFile $env:TEMP\csw-install.ps1
-pwsh -NoProfile -File $env:TEMP\csw-install.ps1 -AddProfile -AddToPath
-# options: -Version X.Y.Z  -BinDir DIR  -CmdAlias  -Uninstall [-Purge]
+irm https://raw.githubusercontent.com/ric-dg/csw/main/install.ps1 | iex
 ```
 
 The installer puts `csw.ps1` and `csw.cmd` in `%USERPROFILE%\.local\bin` (no admin),
-verifies their SHA-256 against the release's `csw-windows.sha256`, and:
-`-AddProfile` adds the fast `claude` function to your PowerShell profile,
-`-AddToPath` adds the folder to your user PATH, `-CmdAlias` makes `claude` run csw in
-cmd.exe too (a doskey macro in the cmd AutoRun value). From a clone, use
-`pwsh -File install.ps1 -From . ...`. Then `csw add work`, `csw ls`, as below.
+verifies their SHA-256 against the release's `csw-windows.sha256`, then asks three
+questions (Enter takes the default): add the folder to your user PATH [Y/n], add the fast
+`claude` function to your PowerShell profile [Y/n] (not asked when the profile is a link,
+e.g. into a dotfiles repo: it prints the line to add instead), and make `claude` run csw
+in cmd.exe too [y/N] (a doskey macro in the cmd AutoRun value). Re-run it to update.
+
+For scripts, the switches replace the questions: `-AddToPath`, `-AddProfile`, `-CmdAlias`,
+`-NoPrompt` (none of them), plus `-Version X.Y.Z`, `-BinDir DIR`, `-Uninstall [-Purge]`:
+`& ([scriptblock]::Create((irm https://raw.githubusercontent.com/ric-dg/csw/main/install.ps1))) -AddToPath -NoPrompt`.
+From a clone: `pwsh -File install.ps1 -From .`. Then `csw add work`, `csw ls`, as below.
 
 - Shared history uses **directory junctions** (no admin, no Developer Mode). The
   three shared files (`history.jsonl`, `settings.json`, `CLAUDE.md`) become symlinks if

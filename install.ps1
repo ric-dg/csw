@@ -1,9 +1,15 @@
 # csw installer for Windows: puts csw.ps1 and csw.cmd in ~\.local\bin. No admin needed.
 #
 #   irm https://raw.githubusercontent.com/ric-dg/csw/main/install.ps1 | iex
-#   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/ric-dg/csw/main/install.ps1))) -AddProfile -AddToPath
 #
-#   pwsh install.ps1 [-Version X.Y.Z] [-BinDir DIR] [-From DIR] [-AddProfile] [-AddToPath] [-CmdAlias] [-Uninstall [-Purge]]
+# In a terminal it asks (Enter = the default in capitals): add ~\.local\bin to PATH [Y/n], add the fast `claude`
+# function to your profile [Y/n] (not asked when the profile is a link, e.g. into a dotfiles repo), `claude` in
+# cmd.exe too [y/N]. Any of the switches below, -NoPrompt, CSW_NO_PROMPT=1 or CI=1, or redirected input: no
+# questions, only what the switches say (scripts, CI):
+#
+#   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/ric-dg/csw/main/install.ps1))) -AddProfile -AddToPath
+#   pwsh install.ps1 [-Version X.Y.Z] [-BinDir DIR] [-From DIR] [-AddProfile] [-AddToPath] [-CmdAlias] [-NoPrompt]
+#                    [-Uninstall [-Purge]]
 #
 #   -Version X.Y.Z   install that release (default: the latest)
 #   -BinDir DIR      where to put csw (default: ~\.local\bin)
@@ -11,6 +17,7 @@
 #   -AddProfile      add the fast `claude` function to your PowerShell profile (all hosts, this edition)
 #   -AddToPath       add BinDir to your user PATH
 #   -CmdAlias        make `claude` run csw in cmd.exe too (doskey macro via the cmd AutoRun registry value)
+#   -NoPrompt        never ask; do only what the switches say
 #   -Uninstall       remove csw (and what -AddProfile/-AddToPath/-CmdAlias added); -Purge also deletes
 #                    its accounts, logins and caches
 #
@@ -24,6 +31,7 @@ param(
 	[switch]$AddProfile,
 	[switch]$AddToPath,
 	[switch]$CmdAlias,
+	[switch]$NoPrompt,
 	[switch]$Uninstall,
 	[switch]$Purge
 )
@@ -174,6 +182,35 @@ function Install-Csw {
 	}
 
 	$onPath = @(((Get-UserPath) + ';' + $env:PATH).Split(';') | Where-Object { $_.TrimEnd('\') -eq $BinDir.TrimEnd('\') }).Count -gt 0
+	# no switch given, a person at the keyboard: ask, with the usual choices as defaults
+	# test hook: CSW_TEST_ANSWERS="y,.,n" answers the questions in order ("." = Enter)
+	$ask = -not ($AddToPath -or $AddProfile -or $CmdAlias -or $NoPrompt -or $env:CSW_NO_PROMPT -or $env:CI) -and
+		(([Environment]::UserInteractive -and -not [Console]::IsInputRedirected) -or $env:CSW_TEST_ANSWERS)
+	# assigned inside the branch: `$x = if (...) { $queue }` would unroll the queue into its items
+	$script:testAnswers = $null
+	if ($env:CSW_TEST_ANSWERS) { $script:testAnswers = [Collections.Queue]::new([string[]]($env:CSW_TEST_ANSWERS -split ',')) }
+	function Ask($q, $def) {
+		$prompt = "csw-install: $q " + $(if ($def) { '[Y/n]' } else { '[y/N]' })
+		if ($null -ne $script:testAnswers) { # test hook: none left = n, never the keyboard (an empty queue is falsy)
+			$x = if ($script:testAnswers.Count) { $script:testAnswers.Dequeue() } else { 'n' }
+			Say "$prompt $x"; $a = $x.Trim('.')
+		} else {
+			try { $a = Read-Host $prompt } catch { $a = 'n' } # no console to read from: no, not the default
+		}
+		if (-not $a) { $def } else { $a -match '^\s*[yY]' }
+	}
+	if ($ask) {
+		if (-not $onPath) { $AddToPath = Ask "add $BinDir to your user PATH?" $true }
+		$cur = if (Test-Path -LiteralPath $profilePath) { [IO.File]::ReadAllText($profilePath) } else { '' }
+		if (Test-LinkedPath $profilePath) {
+			Say "your PowerShell profile is a link ($profilePath): not asked, not edited. If it does not set up csw"
+			Say '  already (a dotfiles repo may), add this line to it: csw init pwsh | Out-String | Invoke-Expression'
+			$skipProfileHint = $true
+		} elseif (-not $cur.Contains($mark1)) { $AddProfile = Ask "add the fast ``claude`` function to $profilePath?" $true }
+		else { $AddProfile = $true } # already there: refresh it (the csw path inside may have changed)
+		$ar = Get-AutoRun
+		if (-not ($ar -and $ar.Contains($autorun))) { $CmdAlias = Ask '`claude` in cmd.exe runs csw too?' $false }
+	}
 	if ($AddToPath) {
 		$u = Get-UserPath
 		if (-not ($u -and @($u.Split(';') | Where-Object { $_.TrimEnd('\') -eq $BinDir.TrimEnd('\') }).Count)) {
@@ -200,7 +237,7 @@ function Install-Csw {
 			Write-Safe $p ($cur + $block)
 			Say "added the claude function to $p (open a new terminal)"
 		}
-	} else {
+	} elseif (-not $skipProfileHint) {
 		Say 'for the fast `claude` function: re-run with -AddProfile (or add: csw init pwsh | Out-String | Invoke-Expression)'
 	}
 	if ($CmdAlias) {
@@ -212,10 +249,21 @@ function Install-Csw {
 		}
 		Say 'cmd.exe: `claude` now runs csw (new cmd windows)'
 	}
-	$missing = @()
-	if (-not (Get-Command claude -ErrorAction SilentlyContinue)) { $missing += 'claude' }
-	if ($missing.Count) { Say "csw also needs: $($missing -join ' ') (https://docs.claude.com/en/docs/claude-code/setup)" }
-	if (-not (Get-Command fzf -ErrorAction SilentlyContinue)) { Say 'optional: install fzf for the interactive picker (scoop install fzf)' }
+	if (-not (Get-Command claude -ErrorAction SilentlyContinue)) { Say 'csw runs Claude Code, not found yet: https://docs.claude.com/en/docs/claude-code/setup' }
+	if (-not (Get-Command fzf -ErrorAction SilentlyContinue)) { # optional: the interactive picker (csw with no arguments)
+		# per-user managers first (scoop, mise: nothing system-wide), then winget, then Chocolatey (needs an
+		# administrator shell; UAC does not prompt for it)
+		$pm = if (Get-Command scoop -ErrorAction SilentlyContinue) { 'scoop install fzf' }
+			elseif (Get-Command mise -ErrorAction SilentlyContinue) { 'mise use -g fzf' }
+			elseif (Get-Command winget -ErrorAction SilentlyContinue) { 'winget install --id junegunn.fzf -e --source winget' }
+			elseif (Get-Command choco -ErrorAction SilentlyContinue) { 'choco install fzf -y' }
+		if (-not $pm) { Say 'optional: fzf for the interactive picker (github.com/junegunn/fzf)' }
+		elseif ($ask -and (Ask "install fzf (optional: the interactive picker) with ``$pm``?" $true)) {
+			$exe, $pmArgs = $pm -split ' '
+			& $exe @pmArgs
+			if ($LASTEXITCODE) { Say "install failed; run it yourself: $pm" }
+		} else { Say "optional: fzf for the interactive picker: $pm" }
+	}
 	Say 'next: csw add NAME (sign in), then: csw help'
 }
 

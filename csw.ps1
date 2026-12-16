@@ -408,6 +408,7 @@ function Show-Table($color) {
 	$h = '  {0,-10} {1,-15} {2,-20}  {3,-15} {4,-20}  ' -f 'ACCOUNT', '5-HOUR', 'RESETS', '7-DAY', 'RESETS'
 	if ($scoped) { $h += '{0,-14}' -f 'MODEL 7-DAY' }
 	$h
+	if ($rows.Count -eq 0) { '  (no accounts yet: csw add NAME)' }
 	foreach ($r in $rows) {
 		$mark = if ($r.Note -match 'current') { '*' } else { ' ' }
 		$l = '{0} {1,-10} {2} {3,4}  {4,-20}  {5} {6,4}  {7,-20}  ' -f $mark, $r.Name, (Format-Bar $r.Five $color), $r.Five, $r.FiveReset, (Format-Bar $r.Seven $color), $r.Seven, $r.SevenReset
@@ -433,7 +434,12 @@ function Get-TzNote {
 	if ($UTC) { return 'times in UTC (csw ls without --utc: local time)' }
 	$now = Get-Date
 	$tz = [TimeZoneInfo]::Local
-	$name = if ($tz.IsDaylightSavingTime($now)) { $tz.DaylightName } else { $tz.StandardName }
+	# Windows has no zone abbreviations ("Malay Peninsula Standard Time"): the IANA name (Asia/Singapore) is the
+	# unambiguous one, available from .NET 6 (PowerShell 7.2+); 5.1 falls back to the initials of the Windows name
+	$iana = $null
+	$m = [TimeZoneInfo].GetMethod('TryConvertWindowsIdToIanaId', [Type[]]@([string], [string].MakeByRefType()))
+	if ($m) { $ref = [object[]]@($tz.Id, $null); if ($m.Invoke($null, $ref)) { $iana = $ref[1] } }
+	$name = if ($iana) { $iana } elseif ($tz.IsDaylightSavingTime($now)) { $tz.DaylightName } else { $tz.StandardName }
 	if ($name -match ' ') { $name = (($name -split ' ' | Where-Object { $_ } | ForEach-Object { $_.Substring(0, 1).ToUpper() }) -join '') }
 	$off = $tz.GetUtcOffset($now)
 	$sign = if ($off -lt [TimeSpan]::Zero) { '-' } else { '+' }

@@ -102,6 +102,7 @@ try {
 		[IO.File]::WriteAllText("$W\bin\claude.ps1", ($fakeLines -join "`r`n") + "`r`n")
 		$env:CSW_FAKE_ARGS = "$W\fake-args.txt"
 		$env:CSW_REG_ROOT = "HKCU:\Software\csw-test-$PID" # installer PATH/AutoRun edits go to this scratch key, never the real ones
+		$env:CSW_NO_PROMPT = '1' # the installer never waits for an answer, even when the suite runs in a terminal
 		[IO.File]::WriteAllText("$W\shared\settings.json", '{"theme":"dark"}')
 		[IO.File]::WriteAllText("$W\shared\projects\canary.txt", 'keep me')
 		$env:USERPROFILE = "$W\home"
@@ -139,6 +140,7 @@ try {
 		Check 'help lists commands' ((Has $h 'csw ls') -and (Has $h 'csw init pwsh') -and -not (Has $h 'csw.ps1:'))
 		Check 'unknown command fails' (Fails nonsense)
 		Check 'bad names fail' ((Fails add 'a b') -and (Fails add '..\x') -and (Fails use '') -and (Fails add NUL))
+		Check 'ls with no accounts says how to add one' (Has (C ls) 'no accounts yet: csw add NAME')
 
 		# add: folders, junctions, shared files, first account becomes current
 		foreach ($a in 'x', 'y', 'z', 'w') { $null = C add $a }
@@ -165,6 +167,7 @@ try {
 		Check 'ls shows - for an account without per-model limits' (Has $out 'y .*33%.* - ')
 		Check 'ls marks the current account' (Has $out '^\* x ')
 		Check 'ls footer names the zone with its UTC offset' (Has $out 'times in .*\(UTC[+-]\d\d:\d\d\)')
+		if ($sh -eq 'pwsh') { Check 'ls footer uses the IANA zone name on PowerShell 7' (Has $out 'times in [A-Za-z_]+/[A-Za-z_/+-]+ \(UTC') }
 		Check 'ls table has no colour when piped' (-not (Has $out "$([char]27)\["))
 		$env:CSW_TTL = '99999'
 		$out = C ls --utc
@@ -338,6 +341,18 @@ try {
 		$bb = [IO.File]::ReadAllBytes($env:CSW_PROFILE)
 		Check 'installer keeps the BOM and the existing profile content' (($bb[0] -eq 0xEF -and $bb[1] -eq 0xBB -and $bb[2] -eq 0xBF) -and ([IO.File]::ReadAllText($env:CSW_PROFILE) -match '# mine') -and ([IO.File]::ReadAllText($env:CSW_PROFILE) -match 'function claude') -and @(Get-ChildItem "$W\inst" -Force -Filter '.csw-profile.*').Count -eq 0)
 		$null = & $exe.Source -NoProfile -ExecutionPolicy Bypass -File $Inst -BinDir $B -Uninstall 2>&1
+		# no switches: the questions (answers scripted: Enter = PATH yes, n = no profile, y = cmd macro)
+		$env:CSW_PROFILE = "$W\inst\asked.ps1"; $env:CSW_NO_PROMPT = $null; $env:CSW_TEST_ANSWERS = '.,n,y'
+		$io = & $exe.Source -NoProfile -ExecutionPolicy Bypass -File $Inst -From $Repo -BinDir $B 2>&1 | Out-String
+		$env:CSW_NO_PROMPT = '1'; $env:CSW_TEST_ANSWERS = $null
+		Check 'installer asks: Enter adds PATH, n skips the profile, y adds the cmd macro' ((Has $io 'user PATH\? \[Y/n\]') -and
+			(((Get-ItemProperty "$env:CSW_REG_ROOT\Environment").PATH -split ';') -contains $B) -and -not (Test-Path $env:CSW_PROFILE) -and
+			((Get-ItemProperty $cp).AutoRun -match 'doskey claude='))
+		$env:CSW_PROFILE = "$W\inst\linkprof\profile.ps1"; $env:CSW_NO_PROMPT = $null; $env:CSW_TEST_ANSWERS = '.,.'
+		$io = & $exe.Source -NoProfile -ExecutionPolicy Bypass -File $Inst -From $Repo -BinDir $B 2>&1 | Out-String
+		$env:CSW_NO_PROMPT = '1'; $env:CSW_TEST_ANSWERS = $null
+		Check 'installer does not ask about a linked profile and prints the line instead' ((-not (Has $io 'profile.*\[Y/n\]')) -and (Has $io 'is a link') -and -not (Test-Path "$real\profile.ps1"))
+		$null = & $exe.Source -NoProfile -ExecutionPolicy Bypass -File $Inst -BinDir $B -Uninstall 2>&1
 		$env:CSW_PROFILE = $null
 	}
 	$shv = (Select-String -Path (Join-Path $Repo 'csw') -Pattern '^CSW_VERSION=(.*)$').Matches[0].Groups[1].Value
@@ -350,6 +365,7 @@ try {
 	$env:PATH = $OrigPath
 	if ($env:CSW_REG_ROOT -like 'HKCU:\Software\csw-test-*') { Remove-Item -LiteralPath $env:CSW_REG_ROOT -Recurse -Force -ErrorAction SilentlyContinue }
 	$env:CSW_REG_ROOT = $null
+	$env:CSW_NO_PROMPT = $null
 	if ($Work -like '*csw-test.*') { Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue }
 }
 Write-Host "$script:Pass passed, $script:Fail failed"

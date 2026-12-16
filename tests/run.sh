@@ -60,6 +60,8 @@ run_suite() { # run_suite SHELL CLIENT: runs in a subshell; prints its own count
 	# shellcheck disable=SC2329
 	rm_right() { echo w | c rm w >/dev/null; [ ! -d "$R/w" ]; }
 
+	check "ls with no accounts says how to add one" has_text "$(c ls 2>/dev/null)" 'no accounts yet: csw add NAME'
+
 	# add: folders, privacy, shared links, first account becomes current
 	for a in x y z w; do c add "$a" >/dev/null; done
 	check "add creates private dirs" [ "$(stat -c %a "$R/x")" = 700 ]
@@ -198,7 +200,9 @@ FAKE
 	chmod +x "$W/bin/curl"
 	mkdir -p "$W/tmp"
 	export TMPDIR="$W/tmp" HOME="$W/home" PATH="$W/bin:$BASE" RELEASE="$W/release" CSW_REPO=test/csw \
-		XDG_DATA_HOME="$W/home/data" XDG_STATE_HOME="$W/home/state" XDG_CACHE_HOME="$W/home/cache"
+		XDG_DATA_HOME="$W/home/data" XDG_STATE_HOME="$W/home/state" XDG_CACHE_HOME="$W/home/cache" \
+		XDG_CONFIG_HOME="$W/home/.config" CSW_NO_PROMPT=1 # never waits for an answer, even run from a terminal
+	unset ZDOTDIR
 	B=$W/home/.local/bin
 	i() { sh "$HERE/../install.sh" "$@"; }
 
@@ -223,6 +227,27 @@ FAKE
 	# shellcheck disable=SC2016
 	# shellcheck disable=SC2016
 	check "installer: unknown option fails" sh -c '! sh "$0" --bogus' "$HERE/../install.sh"
+	# questions (answers scripted): Enter = PATH yes, Enter = function yes; into ~/.bashrc for SHELL=bash
+	unset CSW_NO_PROMPT
+	printf '# mine\n' >"$HOME/.bashrc"
+	out=$(SHELL=/bin/bash CSW_TEST_ANSWERS=.,. i --from "$CSW" 2>&1)
+	check "installer: asks about PATH and the function" has_text "$out" 'PATH in .*bashrc.*\[Y/n\]'
+	check "installer: rc block has PATH and the claude function" sh -c 'grep -q "PATH=$1:" "$0" && grep -q "^claude()" "$0" && grep -q "^# mine" "$0"' "$HOME/.bashrc" "$B"
+	check "installer: rc block works in a new shell" sh -c '. "$0"; command -v csw && type claude' "$HOME/.bashrc"
+	out=$(SHELL=/bin/bash CSW_TEST_ANSWERS=n i --from "$CSW" 2>&1)
+	check "installer: rerun keeps the PATH line it added" sh -c 'grep -q "PATH=$1:" "$0" && [ "$(grep -c ">>> csw >>>" "$0")" = 1 ]' "$HOME/.bashrc" "$B"
+	check "installer: answering n leaves the function out" sh -c '! grep -q "^claude()" "$0"' "$HOME/.bashrc"
+	i --uninstall >/dev/null
+	check "installer: uninstall removes the rc block, keeps the rest" sh -c '! grep -q "csw" "$0" && grep -q "^# mine" "$0"' "$HOME/.bashrc"
+	# a config that already sets up csw (dotfiles) is not asked about; a linked rc is never edited
+	mkdir -p "$HOME/.config/fish/conf.d" "$W/dotfiles"
+	echo 'csw init fish | source' >"$HOME/.config/fish/conf.d/mine.fish"
+	echo '# dotfiles' >"$W/dotfiles/zshrc" && ln -sf "$W/dotfiles/zshrc" "$HOME/.zshrc"
+	out=$(SHELL=/bin/zsh CSW_TEST_ANSWERS=y i --from "$CSW" 2>&1)
+	check "installer: does not ask about the function when the config sets up csw" sh -c '! printf "%s" "$0" | grep -q "claude. function"' "$out"
+	check "installer: never edits a linked rc file, prints the lines" sh -c '[ "$(cat "$1")" = "# dotfiles" ] && printf "%s" "$0" | grep -q "is a link"' "$out" "$W/dotfiles/zshrc"
+	i --uninstall >/dev/null
+	export CSW_NO_PROMPT=1
 	rm -rf "$W"
 	echo "COUNTS $PASS $FAIL"
 }
