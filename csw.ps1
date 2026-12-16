@@ -101,9 +101,31 @@ function Remove-Link($p) { # remove only the link, never what it points at
 	if ($i.PSIsContainer) { [IO.Directory]::Delete($p, $false) } else { [IO.File]::Delete($p) }
 }
 
+# Is item $name of account dir $dir still the shared one? A junction/symlink counts; a hard-link
+# fallback counts while it is the same file (size + write time equal to the shared copy's).
+function Test-Linked($dir, $name, $isDir) {
+	$p = Join-Path $dir $name
+	try { $at = [IO.File]::GetAttributes($p) } catch { return $false }
+	if ($at -band [IO.FileAttributes]::ReparsePoint) { return $true }
+	if ($isDir) { return $false }
+	$a = New-Object IO.FileInfo($p)
+	$b = New-Object IO.FileInfo((Join-Path $SHARED $name))
+	($b.Exists -and $a.Length -eq $b.Length -and $a.LastWriteTimeUtc -eq $b.LastWriteTimeUtc)
+}
+
+function Get-Unshared($dir) { # shared items that are missing or no longer shared in account dir $dir
+	$bad = @()
+	foreach ($n in $SHARE_DIRS) { if (-not (Test-Linked $dir $n $true)) { $bad += $n } }
+	foreach ($n in $SHARE_FILES) {
+		if ([IO.File]::Exists((Join-Path $SHARED $n)) -and -not (Test-Linked $dir $n $false)) { $bad += $n }
+	}
+	$bad
+}
+
 function Share($dir, $name) { # point item $name of account dir $dir at the shared copy
 	$p = Join-Path $dir $name
-	if (Test-IsLink $p) { return }
+	if (Test-Linked $dir $name ($SHARE_DIRS -contains $name)) { return }
+	if (Test-IsLink $p) { Remove-Link $p } # a stale hard link: drop it, relink below
 	if (Test-Path -LiteralPath $p) { # a real item: keep it under .unshared
 		$u = Join-Path $dir '.unshared'
 		Ensure-Dir $u
@@ -121,7 +143,32 @@ function Share($dir, $name) { # point item $name of account dir $dir at the shar
 	}
 }
 
+function Get-DirAcl($p) { # no Get-Acl: its module may not load when PSModulePath is shared between editions
+	$di = New-Object IO.DirectoryInfo($p)
+	if ($di.PSObject.Methods['GetAccessControl']) { $di.GetAccessControl() } else { [IO.FileSystemAclExtensions]::GetAccessControl($di) }
+}
+function Set-DirAcl($p, $acl) {
+	$di = New-Object IO.DirectoryInfo($p)
+	if ($di.PSObject.Methods['SetAccessControl']) { $di.SetAccessControl($acl) } else { [IO.FileSystemAclExtensions]::SetAccessControl($di, $acl) }
+}
+
+function Ensure-Root { # the accounts folder holds logins: only you, SYSTEM and Administrators may use it
+	if (Test-Path -LiteralPath $ROOT) { return }
+	Ensure-Dir $ROOT
+	try {
+		$acl = Get-DirAcl $ROOT
+		$acl.SetAccessRuleProtection($true, $false) # no inheritance, inherited rules dropped
+		$me = [Security.Principal.WindowsIdentity]::GetCurrent().User
+		$sids = @($me, (New-Object Security.Principal.SecurityIdentifier('S-1-5-18')), (New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')))
+		foreach ($s in $sids) {
+			$acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($s, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+		}
+		Set-DirAcl $ROOT $acl
+	} catch { Warn "could not restrict access to ${ROOT}: $($_.Exception.Message)" }
+}
+
 function Link-Account($a) {
+	Ensure-Root
 	$d = Join-Path $ROOT $a
 	Ensure-Dir $d
 	foreach ($n in $SHARE_DIRS) {
@@ -217,30 +264,37 @@ function Get-LoginState($file) {
 	@{ Expiring = (($exp / 1000) -le ((Now-Epoch) + 300)); Token = if ($o -and $o.accessToken) { [string]$o.accessToken } else { '' } }
 }
 
+function Set-Prop($o, $name, $value) { # set or add a property without a cmdlet parameter carrying the value
+	$p = $o.PSObject.Properties[$name]
+	if ($p) { $p.Value = $value } else { $o.PSObject.Properties.Add((New-Object Management.Automation.PSNoteProperty($name, $value))) }
+}
+
 function Invoke-Refresh($a) {
 	$d = Join-Path $ROOT $a
 	$c = Join-Path $d '.credentials.json'
 	if (-not (Lock-Dir (Join-Path $d '.oauth_refresh.lock'))) { return $false }
 	if (-not (Lock-Dir "$d.lock")) { Unlock-Dir (Join-Path $d '.oauth_refresh.lock'); return $false }
 	$ok = $true
+	$tmp = Join-Path $d ".refresh.$PID.new" # same folder as the login file, so the swap below is atomic
 	try {
 		if ((Get-LoginState $c).Expiring) { # still expiring after taking the lock (Claude may have just refreshed)
 			$j = Read-Json $c
 			$body = @{ grant_type = 'refresh_token'; refresh_token = $j.claudeAiOauth.refreshToken; client_id = $CLIENT_ID } | ConvertTo-Json -Compress
 			$r = ConvertFrom-JsonText (Receive-Response ((Get-Http).SendAsync((New-Request $TOKEN_URL @{} $body))))
 			if (-not $r.access_token) { throw 'no access_token' }
+			# tokens are assigned to properties, never passed as cmdlet parameters (Module Logging would record them)
 			$o = $j.claudeAiOauth
-			$o | Add-Member -NotePropertyName accessToken -NotePropertyValue ([string]$r.access_token) -Force
-			$o | Add-Member -NotePropertyName expiresAt -NotePropertyValue ([long][math]::Floor(((Now-Epoch) + [double]$r.expires_in) * 1000)) -Force
-			if ($r.refresh_token) { $o | Add-Member -NotePropertyName refreshToken -NotePropertyValue ([string]$r.refresh_token) -Force }
-			if ($r.scope) { $o | Add-Member -NotePropertyName scopes -NotePropertyValue @(([string]$r.scope).Split(' ')) -Force }
-			$tmp = Join-Path $d ".refresh.$PID.new"
-			Write-Text $tmp (($j | ConvertTo-Json -Depth 20) + "`n")
-			Move-Item -LiteralPath $tmp -Destination $c -Force # replace
+			Set-Prop $o 'accessToken' ([string]$r.access_token)
+			Set-Prop $o 'expiresAt' ([long][math]::Floor(((Now-Epoch) + [double]$r.expires_in) * 1000))
+			if ($r.refresh_token) { Set-Prop $o 'refreshToken' ([string]$r.refresh_token) }
+			if ($r.scope) { Set-Prop $o 'scopes' @(([string]$r.scope).Split(' ')) }
+			[IO.File]::WriteAllText($tmp, (($j | ConvertTo-Json -Depth 20) + "`n"), $Utf8)
+			# The old refresh token is dead once the server answered: never delete $tmp on failure.
+			if ([IO.File]::Exists($c)) { [IO.File]::Replace($tmp, $c, [NullString]::Value) } else { [IO.File]::Move($tmp, $c) }
 		}
 	} catch {
 		$ok = $false
-		Remove-Item -LiteralPath (Join-Path $d ".refresh.$PID.new") -Force -ErrorAction SilentlyContinue
+		if ([IO.File]::Exists($tmp)) { Warn "could not save the refreshed login for '$a'; kept the new login in $tmp (do not delete it; copy it over $c)" }
 	} finally {
 		Unlock-Dir "$d.lock"
 		Unlock-Dir (Join-Path $d '.oauth_refresh.lock')
@@ -388,8 +442,21 @@ function Get-TzNote {
 }
 
 # --- commands ----------------------------------------------------------------
+function ConvertTo-NativeArgs($list) { # Windows PowerShell 5.1 and PowerShell < 7.3 mangle quotes and drop '' for programs
+	$list = @($list)
+	$v = $PSVersionTable.PSVersion
+	if ($v.Major -gt 7 -or ($v.Major -eq 7 -and $v.Minor -ge 3)) { return $list }
+	@(foreach ($z in $list) {
+		$z = [string]$z
+		if ($z -eq '') { '""' }
+		elseif ($z -match '[\s"]') { '"' + ($z -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"' }
+		else { $z }
+	})
+}
+
 function Invoke-Claude($arguments) { # run claude with this process's environment, pass its exit code on
 	$exe = Get-Claude
+	if ($exe -notlike '*.ps1') { $arguments = ConvertTo-NativeArgs $arguments }
 	& $exe @arguments
 	if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }
 	exit 0
@@ -419,7 +486,7 @@ function Cmd-Run($arguments) {
 			}
 		}
 	}
-	if (-not (Test-IsLink (Join-Path (Join-Path $ROOT $cur) 'projects'))) { Link-Account $cur }
+	if (@(Get-Unshared (Join-Path $ROOT $cur)).Count -gt 0) { Link-Account $cur } # cheap: attribute reads only, no processes
 	$null = Get-Claude
 	$env:CLAUDE_CONFIG_DIR = Join-Path $ROOT $cur
 	Invoke-Claude $arguments
@@ -481,10 +548,18 @@ function claude {
 		$env:CLAUDE_CONFIG_DIR = Join-Path $r $a
 		try { & $exe @args } finally { if ($null -eq $old) { Remove-Item Env:CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue } else { $env:CLAUDE_CONFIG_DIR = $old } }
 	} else {
-		csw.cmd run @args
+		# call csw.ps1 directly (not csw.cmd: cmd.exe would re-parse the arguments)
+		$q = @(foreach ($z in $args) {
+			$z = [string]$z
+			if ($PSVersionTable.PSVersion.Major -gt 7 -or ($PSVersionTable.PSVersion.Major -eq 7 -and $PSVersionTable.PSVersion.Minor -ge 3)) { $z }
+			elseif ($z -eq '') { '""' }
+			elseif ($z -match '[\s"]') { '"' + ($z -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"' }
+			else { $z }
+		})
+		& (Get-Process -Id $PID).Path -NoProfile -ExecutionPolicy Bypass -File '__CSW_PS1__' run @q
 	}
 }
-'@
+'@.Replace('__CSW_PS1__', $PSCommandPath.Replace("'", "''"))
 		}
 		'^cmd$' {
 			'doskey claude=csw.cmd run $*'
@@ -509,8 +584,17 @@ function Cmd-Doctor {
 	foreach ($a in $all) {
 		$d = Join-Path $ROOT $a
 		$cred = (Test-Path -LiteralPath (Join-Path $d '.credentials.json')) -and (Get-Item -LiteralPath (Join-Path $d '.credentials.json')).Length -gt 0
-		$sh = Test-IsLink (Join-Path $d 'projects')
-		'  {0,-10} login:{1,-4} shared:{2,-4}{3}' -f $a, $(if ($cred) { 'yes' } else { 'NO' }), $(if ($sh) { 'yes' } else { 'NO' }), $(if ($a -eq $cur) { '  (current)' })
+		$un = @(Get-Unshared $d)
+		'  {0,-10} login:{1,-4} shared:{2,-4}{3}{4}' -f $a, $(if ($cred) { 'yes' } else { 'NO' }), $(if ($un.Count -eq 0) { 'yes' } else { 'NO' }), $(if ($a -eq $cur) { '  (current)' }), $(if ($un.Count) { "  not shared: $($un -join ' ') (csw relink)" })
+	}
+	if (Test-Path -LiteralPath $ROOT) {
+		try {
+			$okSids = @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value, 'S-1-5-18', 'S-1-5-32-544')
+			$other = @((Get-DirAcl $ROOT).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) |
+				Where-Object { $_.AccessControlType -eq 'Allow' -and ($okSids -notcontains $_.IdentityReference.Value) } |
+				ForEach-Object { $_.IdentityReference.Value } | Select-Object -Unique)
+			if ($other.Count) { "  WARN     $ROOT (holds logins) is also accessible to: $($other -join ', '); restrict it to your user with icacls" }
+		} catch { }
 	}
 	if (-not $bad) { 'all good' } else { exit 1 }
 }

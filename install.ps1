@@ -44,28 +44,66 @@ function Install-Csw {
 	function Say($m) { Write-Host "csw-install: $m" }
 	function Fail($m) { throw "csw-install: error: $m" }
 
+	# Test hook: CSW_REG_ROOT=HKCU:\Software\csw-test-<x> redirects the PATH and AutoRun edits to a scratch key.
+	$regRoot = $env:CSW_REG_ROOT
+	if ($regRoot -and $regRoot -notmatch '^HKCU:\\Software\\csw-test-[\w.-]+$') { Fail 'CSW_REG_ROOT must look like HKCU:\Software\csw-test-NAME' }
+	$cpKey = if ($regRoot) { "$regRoot\Software\Microsoft\Command Processor" } else { 'HKCU:\Software\Microsoft\Command Processor' }
+	function Get-UserPath {
+		if ($regRoot) { (Get-ItemProperty "$regRoot\Environment" -Name PATH -ErrorAction SilentlyContinue).PATH }
+		else { [Environment]::GetEnvironmentVariable('PATH', 'User') }
+	}
+	function Set-UserPath($v) {
+		if ($regRoot) {
+			if (-not (Test-Path "$regRoot\Environment")) { New-Item "$regRoot\Environment" -Force | Out-Null }
+			Set-ItemProperty "$regRoot\Environment" -Name PATH -Value $v
+		} else { [Environment]::SetEnvironmentVariable('PATH', $v, 'User') }
+	}
+	function Get-AutoRun { (Get-ItemProperty $cpKey -Name AutoRun -ErrorAction SilentlyContinue).AutoRun }
+
+	function Test-LinkedPath($p) { # is $p, or a folder above it, a symlink or junction?
+		while ($p) {
+			$i = Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
+			if ($i -and $null -ne $i.LinkType) { return $true }
+			$q = Split-Path -Parent $p
+			if (-not $q -or $q -eq $p) { break }
+			$p = $q
+		}
+		$false
+	}
+	function Write-Safe($path, $text) { # keep an existing UTF-8 BOM; write a temp file next to it, then swap
+		$bom = $false
+		if ([IO.File]::Exists($path)) {
+			$b = [IO.File]::ReadAllBytes($path)
+			$bom = ($b.Length -ge 3 -and $b[0] -eq 0xEF -and $b[1] -eq 0xBB -and $b[2] -eq 0xBF)
+		}
+		$enc = New-Object System.Text.UTF8Encoding($bom)
+		$tmp = Join-Path (Split-Path -Parent $path) ".csw-profile.$PID.new"
+		[IO.File]::WriteAllText($tmp, $text, $enc)
+		if ([IO.File]::Exists($path)) { [IO.File]::Replace($tmp, $path, [NullString]::Value) } else { [IO.File]::Move($tmp, $path) }
+	}
 	function Remove-ProfileBlock($path) {
 		if (-not (Test-Path -LiteralPath $path)) { return }
 		$t = [IO.File]::ReadAllText($path)
 		$n = [regex]::Replace($t, "(?s)\r?\n?" + [regex]::Escape($mark1) + ".*?" + [regex]::Escape($mark2) + "\r?\n?", "`n")
-		if ($n -ne $t) { [IO.File]::WriteAllText($path, $n, $utf8) }
+		if ($n -eq $t) { return }
+		if (Test-LinkedPath $path) { Say "$path is (or is inside) a link: not edited; remove the csw block ($mark1 ... $mark2) by hand"; return }
+		Write-Safe $path $n
 	}
-	function Get-AutoRun { (Get-ItemProperty 'HKCU:\Software\Microsoft\Command Processor' -Name AutoRun -ErrorAction SilentlyContinue).AutoRun }
 
 	if ($Uninstall) {
 		foreach ($f in $files) { Remove-Item -LiteralPath (Join-Path $BinDir $f) -Force -ErrorAction SilentlyContinue }
 		Say "removed csw from $BinDir"
 		Remove-ProfileBlock $profilePath
-		$u = [Environment]::GetEnvironmentVariable('PATH', 'User')
+		$u = Get-UserPath
 		if ($u) {
 			$keep = @($u.Split(';') | Where-Object { $_ -and ($_.TrimEnd('\') -ne $BinDir.TrimEnd('\')) })
-			if ($keep.Count -ne @($u.Split(';') | Where-Object { $_ }).Count) { [Environment]::SetEnvironmentVariable('PATH', ($keep -join ';'), 'User'); Say 'removed BinDir from your user PATH' }
+			if ($keep.Count -ne @($u.Split(';') | Where-Object { $_ }).Count) { Set-UserPath ($keep -join ';'); Say 'removed BinDir from your user PATH' }
 		}
 		$ar = Get-AutoRun
 		if ($ar -and $ar.Contains($autorun)) {
 			$left = ($ar.Replace($autorun, '') -replace '^\s*&\s*|\s*&\s*$', '').Trim()
-			if ($left) { Set-ItemProperty 'HKCU:\Software\Microsoft\Command Processor' -Name AutoRun -Value $left }
-			else { Remove-ItemProperty 'HKCU:\Software\Microsoft\Command Processor' -Name AutoRun }
+			if ($left) { Set-ItemProperty $cpKey -Name AutoRun -Value $left }
+			else { Remove-ItemProperty $cpKey -Name AutoRun }
 			Say 'removed the cmd claude macro'
 		}
 		if ($Purge) {
@@ -124,8 +162,10 @@ function Install-Csw {
 		New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
 		# copy next to the target, then rename: an update never leaves a half-written file
 		foreach ($f in $files) {
-			Copy-Item -LiteralPath (Join-Path $tmp $f) -Destination (Join-Path $BinDir ".$f.new") -Force
-			Move-Item -LiteralPath (Join-Path $BinDir ".$f.new") -Destination (Join-Path $BinDir $f) -Force
+			$new = Join-Path $BinDir ".$f.new"
+			$dest = Join-Path $BinDir $f
+			Copy-Item -LiteralPath (Join-Path $tmp $f) -Destination $new -Force
+			if ([IO.File]::Exists($dest)) { [IO.File]::Replace($new, $dest, [NullString]::Value) } else { [IO.File]::Move($new, $dest) }
 		}
 		$v = & (Join-Path $BinDir 'csw.cmd') version
 		Say "installed $v to $BinDir"
@@ -133,11 +173,11 @@ function Install-Csw {
 		Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 	}
 
-	$onPath = @(([Environment]::GetEnvironmentVariable('PATH', 'User') + ';' + $env:PATH).Split(';') | Where-Object { $_.TrimEnd('\') -eq $BinDir.TrimEnd('\') }).Count -gt 0
+	$onPath = @(((Get-UserPath) + ';' + $env:PATH).Split(';') | Where-Object { $_.TrimEnd('\') -eq $BinDir.TrimEnd('\') }).Count -gt 0
 	if ($AddToPath) {
-		$u = [Environment]::GetEnvironmentVariable('PATH', 'User')
+		$u = Get-UserPath
 		if (-not ($u -and @($u.Split(';') | Where-Object { $_.TrimEnd('\') -eq $BinDir.TrimEnd('\') }).Count)) {
-			[Environment]::SetEnvironmentVariable('PATH', (($u, $BinDir | Where-Object { $_ }) -join ';'), 'User')
+			Set-UserPath (($u, $BinDir | Where-Object { $_ }) -join ';')
 			Say "added $BinDir to your user PATH (new terminals pick it up)"
 		}
 		if (-not ($env:PATH.Split(';') -contains $BinDir)) { $env:PATH = "$BinDir;$env:PATH" }
@@ -147,14 +187,19 @@ function Install-Csw {
 	}
 	if ($AddProfile) {
 		$p = $profilePath
-		New-Item -ItemType Directory -Force -Path (Split-Path -Parent $p) | Out-Null
-		Remove-ProfileBlock $p
-		$fn = ((& (Join-Path $BinDir 'csw.cmd') init pwsh) -join "`n").Replace('csw.cmd run', "& '$(Join-Path $BinDir 'csw.cmd')' run")
-		$block = "$mark1`n$fn`n$mark2`n"
-		$cur = if (Test-Path -LiteralPath $p) { [IO.File]::ReadAllText($p) } else { '' }
-		if ($cur -and -not $cur.EndsWith("`n")) { $cur += "`n" }
-		[IO.File]::WriteAllText($p, $cur + $block, $utf8)
-		Say "added the claude function to $p (open a new terminal)"
+		if (Test-LinkedPath $p) {
+			Say "$p is (or is inside) a symlink or junction: not written. Add this line to it by hand:"
+			Say '  csw init pwsh | Out-String | Invoke-Expression'
+		} else {
+			New-Item -ItemType Directory -Force -Path (Split-Path -Parent $p) | Out-Null
+			Remove-ProfileBlock $p
+			$fn = (& (Join-Path $BinDir 'csw.cmd') init pwsh) -join "`n"
+			$block = "$mark1`n$fn`n$mark2`n"
+			$cur = if (Test-Path -LiteralPath $p) { [IO.File]::ReadAllText($p) } else { '' }
+			if ($cur -and -not $cur.EndsWith("`n")) { $cur += "`n" }
+			Write-Safe $p ($cur + $block)
+			Say "added the claude function to $p (open a new terminal)"
+		}
 	} else {
 		Say 'for the fast `claude` function: re-run with -AddProfile (or add: csw init pwsh | Out-String | Invoke-Expression)'
 	}
@@ -162,8 +207,8 @@ function Install-Csw {
 		$ar = Get-AutoRun
 		if (-not ($ar -and $ar.Contains($autorun))) {
 			$new = if ($ar) { "$ar & $autorun" } else { $autorun }
-			if (-not (Test-Path 'HKCU:\Software\Microsoft\Command Processor')) { New-Item 'HKCU:\Software\Microsoft\Command Processor' -Force | Out-Null }
-			Set-ItemProperty 'HKCU:\Software\Microsoft\Command Processor' -Name AutoRun -Value $new
+			if (-not (Test-Path $cpKey)) { New-Item $cpKey -Force | Out-Null }
+			Set-ItemProperty $cpKey -Name AutoRun -Value $new
 		}
 		Say 'cmd.exe: `claude` now runs csw (new cmd windows)'
 	}
@@ -174,4 +219,4 @@ function Install-Csw {
 	Say 'next: csw add NAME (sign in), then: csw help'
 }
 
-try { Install-Csw } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
+try { Install-Csw } catch { [Console]::Error.WriteLine($_.Exception.Message); if ($PSCommandPath) { exit 1 } else { return } } # irm | iex: exit would close the terminal

@@ -10,6 +10,8 @@ param(
 	[string]$Work = (Join-Path ([IO.Path]::GetTempPath()) ('csw-test.' + [guid]::NewGuid().ToString('N').Substring(0, 8)))
 )
 $ErrorActionPreference = 'Stop'
+# a Windows PowerShell 5.1 started from pwsh 7 inherits PowerShell 7's module path, where its own modules (Get-FileHash) fail to load
+if ($PSVersionTable.PSVersion.Major -le 5 -and $env:PSModulePath -match 'PowerShell\\7') { $env:PSModulePath = (($env:PSModulePath -split ';') | Where-Object { $_ -notmatch 'PowerShell\\7' }) -join ';' }
 $Repo = Split-Path -Parent $PSScriptRoot
 $Csw = Join-Path $Repo 'csw.ps1'
 $Inst = Join-Path $Repo 'install.ps1'
@@ -91,9 +93,15 @@ try {
 		$exe = Get-Command $sh -ErrorAction SilentlyContinue
 		if (-not $exe) { Write-Host "skipping $sh (not installed)"; continue }
 		$script:Label = $sh
+		$ErrorActionPreference = 'Stop' # setup must not fail silently; relaxed again before the checks
 		$W = Join-Path $Work $sh
 		New-Item -ItemType Directory -Force -Path "$W\bin", "$W\shared\projects", "$W\home" | Out-Null
-		[IO.File]::WriteAllText("$W\bin\claude.cmd", "@echo CLAUDE dir=%CLAUDE_CONFIG_DIR% args=%*`r`n")
+		# the fake claude is a .ps1 (Get-Command finds it as an ExternalScript): a .cmd would re-parse the arguments
+		$fakeLines = 'Write-Output "CLAUDE dir=$env:CLAUDE_CONFIG_DIR args=$($args -join '' '')"',
+			'if ($env:CSW_FAKE_ARGS) { [IO.File]::WriteAllText($env:CSW_FAKE_ARGS, ((@($args) | ForEach-Object { "[$_]" }) -join '''')) }'
+		[IO.File]::WriteAllText("$W\bin\claude.ps1", ($fakeLines -join "`r`n") + "`r`n")
+		$env:CSW_FAKE_ARGS = "$W\fake-args.txt"
+		$env:CSW_REG_ROOT = "HKCU:\Software\csw-test-$PID" # installer PATH/AutoRun edits go to this scratch key, never the real ones
 		[IO.File]::WriteAllText("$W\shared\settings.json", '{"theme":"dark"}')
 		[IO.File]::WriteAllText("$W\shared\projects\canary.txt", 'keep me')
 		$env:USERPROFILE = "$W\home"
@@ -105,10 +113,23 @@ try {
 		$R = "$W\data\claude-accounts"
 		Remove-Item "$fakeDir\refreshes" -ErrorAction SilentlyContinue
 
+		# When this runner itself runs on Windows PowerShell 5.1, a native command's stderr redirected with 2>&1
+		# becomes a terminating NativeCommandError under 'Stop', and the checks below expect failures that print
+		# to stderr. Check() is the assertion from here on.
+		$ErrorActionPreference = 'Continue'
+
 		function C { # run csw.ps1 in the shell under test; returns stdout+stderr as one string
 			$o = & $exe.Source -NoProfile -ExecutionPolicy Bypass -File $Csw @args 2>&1 | Out-String
 			$script:Exit = $LASTEXITCODE
 			$o
+		}
+		function Get-DirAcl($p) {
+			$di = New-Object IO.DirectoryInfo($p)
+			if ($di.PSObject.Methods['GetAccessControl']) { $di.GetAccessControl() } else { [IO.FileSystemAclExtensions]::GetAccessControl($di) }
+		}
+		function Set-DirAcl($p, $acl) {
+			$di = New-Object IO.DirectoryInfo($p)
+			if ($di.PSObject.Methods['SetAccessControl']) { $di.SetAccessControl($acl) } else { [IO.FileSystemAclExtensions]::SetAccessControl($di, $acl) }
 		}
 		function Fails { $null = C @args; $script:Exit -ne 0 }
 
@@ -198,17 +219,66 @@ try {
 		Check 'init pwsh prints a claude function' (Has $f '^function claude')
 		Check 'init cmd prints a doskey macro' ((C init cmd) -match 'doskey claude=')
 		$null = C use y
-		$o = & $exe.Source -NoProfile -Command "csw.cmd init pwsh | Out-String | Invoke-Expression; claude --fast" 2>&1 | Out-String
+		$o = & $exe.Source -NoProfile -ExecutionPolicy Bypass -Command "csw.cmd init pwsh | Out-String | Invoke-Expression; claude --fast" 2>&1 | Out-String
 		Check 'claude function fast path uses the current account' ((Has $o ('dir=' + [regex]::Escape("$R\y") + ' ')) -and (Has $o 'args=--fast'))
 		$null = C auto 99
-		$o = & $exe.Source -NoProfile -Command "csw.cmd init pwsh | Out-String | Invoke-Expression; claude --slow" 2>&1 | Out-String
+		$o = & $exe.Source -NoProfile -ExecutionPolicy Bypass -Command "csw.cmd init pwsh | Out-String | Invoke-Expression; claude --slow" 2>&1 | Out-String
 		Check 'claude function hands over to csw run when auto is on' (Has $o 'args=--slow')
+		# awkward arguments must arrive intact on both paths: multi-line with a double quote, an empty string, an & and a trailing backslash
+		$fn = "$W\fn.ps1"
+		[IO.File]::WriteAllText($fn, ('csw.cmd init pwsh | Out-String | Invoke-Expression' + "`r`n" + 'claude ("l1`nl2 `"q`" end") '''' ''a&b'' (''c:\dir\'') ''x y'''))
+		$want = "[l1`nl2 `"q`" end][][a&b][c:\dir\][x y]"
+		foreach ($mode in 'auto', 'fast') {
+			if ($mode -eq 'fast') { $null = C auto off }
+			Remove-Item $env:CSW_FAKE_ARGS -ErrorAction SilentlyContinue
+			$null = & $exe.Source -NoProfile -ExecutionPolicy Bypass -File $fn 2>&1
+			$got = if (Test-Path $env:CSW_FAKE_ARGS) { [IO.File]::ReadAllText($env:CSW_FAKE_ARGS) } else { '<none>' }
+			Check "claude function passes awkward arguments intact ($mode path)" ($got -eq $want)
+		}
 		$null = C auto off
 		$o = (cmd /c "csw.cmd version" 2>&1 | Out-String)
 		Check 'csw.cmd runs csw.ps1' ($o -match '^csw 0\.')
 		$null = cmd /c "csw.cmd nonsense" 2>&1
 		Check 'csw.cmd passes the exit code on' ($LASTEXITCODE -eq 1)
-		Check 'doctor is happy with a fake claude' ((C doctor) -match 'all good')
+		$dr = C doctor
+		Check 'doctor is happy with a fake claude' ($dr -match 'all good')
+		Check 'doctor says every shared item is shared' (-not (Has $dr 'not shared') -and -not (Has $dr 'WARN'))
+		$acl = Get-DirAcl $R
+		$others = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference.Value -notin @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value, 'S-1-5-18', 'S-1-5-32-544') })
+		Check 'the accounts root has no inheritance and no other principals' ($acl.AreAccessRulesProtected -and $others.Count -eq 0)
+		$acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier('S-1-5-32-545')), 'ReadAndExecute', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+		Set-DirAcl $R $acl
+		Check 'doctor warns when others can access the accounts root' (Has (C doctor) 'WARN')
+		$acl = Get-DirAcl $R
+		[void]$acl.RemoveAccessRule((New-Object Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier('S-1-5-32-545')), 'ReadAndExecute', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+		Set-DirAcl $R $acl
+
+		# run notices a missing shared item or a hard-link fallback that went stale, and relinks; doctor reports it
+		$null = C use z
+		[IO.File]::Delete("$R\z\settings.json")
+		Check 'doctor reports a missing shared file' ((C doctor) -match 'z .*not shared: settings\.json')
+		$null = C run
+		Check 'run relinks a missing shared file' ((Get-Content "$R\z\settings.json" -Raw) -eq '{"theme":"dark"}')
+		[IO.File]::Delete("$R\z\settings.json")
+		[IO.File]::WriteAllText("$R\z\settings.json", '{"stale":true,"x":1}') # a plain copy, as after a broken hard link
+		$null = C run
+		Check 'run relinks a stale copy and keeps it under .unshared' (((Get-Content "$R\z\settings.json" -Raw) -eq '{"theme":"dark"}') -and @(Get-ChildItem "$R\z\.unshared" -Filter 'settings.json.*').Count -eq 1)
+		[IO.Directory]::Delete("$R\z\plugins", $false)
+		$null = C run
+		Check 'run relinks a missing junction' ((Get-Item "$R\z\plugins" -Force).LinkType -eq 'Junction')
+
+		# a failed save keeps the freshly rotated login (never deletes the .new file) and names it without printing tokens
+		Creds "$R\x" 'SECRET-old3' 'REFRESH-x3' -100
+		$cl = [IO.File]::Open("$R\x\.credentials.json", 'Open', 'Read', 'Read') # locked: the swap must fail
+		$env:CSW_TTL = '0'
+		$out = C ls
+		$cl.Dispose()
+		$env:CSW_TTL = $null
+		$kept = @(Get-ChildItem "$R\x" -Force -Filter '.refresh.*.new')
+		Check 'a failed save keeps the new login file' ($kept.Count -eq 1 -and (Get-Content $kept[0].FullName -Raw) -match 'REFRESH-rotated')
+		Check 'the warning names the kept file but not the tokens' ((($out -replace '\s+', '') -match 'keptthenewloginin.*\.refresh\.\d+\.new') -and -not (Has $out 'REFRESH-rotated') -and -not (Has $out 'SECRET-fresh'))
+		$kept | Remove-Item -Force
+		Creds "$R\x" 'SECRET-ok' 'REFRESH-ok' 3600
 
 		# relink, rm
 		[IO.Directory]::Delete("$R\y\projects", $false)
@@ -231,7 +301,8 @@ try {
 		$env:CSW_PROFILE = "$W\inst\profile.ps1"
 		$io = & $exe.Source -NoProfile -ExecutionPolicy Bypass -File $Inst -From $Repo -BinDir $B -AddProfile 2>&1 | Out-String
 		Check 'installer -From installs csw.ps1 and csw.cmd' ((Test-Path "$B\csw.ps1") -and (Test-Path "$B\csw.cmd") -and (Has $io 'installed csw 0\.'))
-		Check 'installer writes the claude function to the profile' ((Get-Content $env:CSW_PROFILE -Raw) -match 'function claude' -and (Get-Content $env:CSW_PROFILE -Raw) -match [regex]::Escape("$B\csw.cmd"))
+		Check 'installer writes the claude function to the profile' ((Get-Content $env:CSW_PROFILE -Raw) -match 'function claude' -and (Get-Content $env:CSW_PROFILE -Raw) -match [regex]::Escape("$B\csw.ps1"))
+		Check 'the profile function does not go through csw.cmd' (-not ((Get-Content $env:CSW_PROFILE -Raw) -match 'csw\.cmd run'))
 		& $exe.Source -NoProfile -ExecutionPolicy Bypass -File $Inst -From $Repo -BinDir $B -AddProfile 2>&1 | Out-Null
 		Check 'installer is idempotent on the profile' ((@(Select-String -Path $env:CSW_PROFILE -Pattern '# >>> csw >>>').Count) -eq 1)
 		$rel = "$fakeDir\rel"
@@ -248,8 +319,25 @@ try {
 		$null = & $exe.Source -NoProfile -ExecutionPolicy Bypass -File $Inst -BinDir $B3 2>&1
 		Check 'installer refuses a checksum mismatch' (($LASTEXITCODE -ne 0) -and -not (Test-Path "$B3\csw.ps1"))
 		$env:CSW_RELEASE_URL = $null
+		# PATH and the cmd AutoRun go to the scratch registry key (CSW_REG_ROOT), never the real values
+		$cp = "$env:CSW_REG_ROOT\Software\Microsoft\Command Processor"
+		$null = & $exe.Source -NoProfile -ExecutionPolicy Bypass -File $Inst -From $Repo -BinDir $B -AddToPath -CmdAlias 2>&1
+		Check 'installer -AddToPath and -CmdAlias write to the scratch key' (((Get-ItemProperty "$env:CSW_REG_ROOT\Environment").PATH -split ';') -contains $B -and (Get-ItemProperty $cp).AutoRun -match 'doskey claude=')
 		$null = & $exe.Source -NoProfile -ExecutionPolicy Bypass -File $Inst -BinDir $B -Uninstall 2>&1
 		Check 'uninstall removes the files and the profile block' (-not (Test-Path "$B\csw.cmd") -and -not ((Get-Content $env:CSW_PROFILE -Raw) -match 'csw'))
+		Check 'uninstall removes PATH and AutoRun entries from the scratch key' ((-not ((Get-ItemProperty "$env:CSW_REG_ROOT\Environment").PATH -split ';' -contains $B)) -and -not (Get-ItemProperty $cp -Name AutoRun -ErrorAction SilentlyContinue).AutoRun)
+		# a profile behind a junction is never written; an existing BOM survives
+		$real = "$W\inst\realprof"; New-Item -ItemType Directory -Force $real | Out-Null
+		New-Item -ItemType Junction -Path "$W\inst\linkprof" -Value $real | Out-Null
+		$env:CSW_PROFILE = "$W\inst\linkprof\profile.ps1"
+		$io = & $exe.Source -NoProfile -ExecutionPolicy Bypass -File $Inst -From $Repo -BinDir $B -AddProfile 2>&1 | Out-String
+		Check 'installer does not write a profile behind a junction and prints the line to add' ((-not (Test-Path "$real\profile.ps1")) -and ($LASTEXITCODE -eq 0) -and (Has $io 'Invoke-Expression') -and (Test-Path "$B\csw.ps1"))
+		$env:CSW_PROFILE = "$W\inst\bom.ps1"
+		[IO.File]::WriteAllText($env:CSW_PROFILE, "# mine`r`n", (New-Object Text.UTF8Encoding($true)))
+		$null = & $exe.Source -NoProfile -ExecutionPolicy Bypass -File $Inst -From $Repo -BinDir $B -AddProfile 2>&1
+		$bb = [IO.File]::ReadAllBytes($env:CSW_PROFILE)
+		Check 'installer keeps the BOM and the existing profile content' (($bb[0] -eq 0xEF -and $bb[1] -eq 0xBB -and $bb[2] -eq 0xBF) -and ([IO.File]::ReadAllText($env:CSW_PROFILE) -match '# mine') -and ([IO.File]::ReadAllText($env:CSW_PROFILE) -match 'function claude') -and @(Get-ChildItem "$W\inst" -Force -Filter '.csw-profile.*').Count -eq 0)
+		$null = & $exe.Source -NoProfile -ExecutionPolicy Bypass -File $Inst -BinDir $B -Uninstall 2>&1
 		$env:CSW_PROFILE = $null
 	}
 	$shv = (Select-String -Path (Join-Path $Repo 'csw') -Pattern '^CSW_VERSION=(.*)$').Matches[0].Groups[1].Value
@@ -260,6 +348,8 @@ try {
 	try { Invoke-WebRequest "http://127.0.0.1:$port/stop" -UseBasicParsing -TimeoutSec 5 | Out-Null } catch { }
 	$ps.Dispose(); $rs.Dispose()
 	$env:PATH = $OrigPath
+	if ($env:CSW_REG_ROOT -like 'HKCU:\Software\csw-test-*') { Remove-Item -LiteralPath $env:CSW_REG_ROOT -Recurse -Force -ErrorAction SilentlyContinue }
+	$env:CSW_REG_ROOT = $null
 	if ($Work -like '*csw-test.*') { Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue }
 }
 Write-Host "$script:Pass passed, $script:Fail failed"
