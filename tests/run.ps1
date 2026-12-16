@@ -103,6 +103,7 @@ try {
 		$env:CSW_FAKE_ARGS = "$W\fake-args.txt"
 		$env:CSW_REG_ROOT = "HKCU:\Software\csw-test-$PID" # installer PATH/AutoRun edits go to this scratch key, never the real ones
 		$env:CSW_NO_PROMPT = '1' # the installer never waits for an answer, even when the suite runs in a terminal
+		$env:CSW_LOCAL = '0' # a real local-llm on PATH must not add its line; the local-line checks turn it on
 		[IO.File]::WriteAllText("$W\shared\settings.json", '{"theme":"dark"}')
 		[IO.File]::WriteAllText("$W\shared\projects\canary.txt", 'keep me')
 		$env:USERPROFILE = "$W\home"
@@ -168,7 +169,17 @@ try {
 		Check 'ls marks the current account' (Has $out '^\* x ')
 		Check 'ls footer names the zone with its UTC offset' (Has $out 'times in .*\(UTC[+-]\d\d:\d\d\)')
 		if ($sh -eq 'pwsh') { Check 'ls footer uses the IANA zone name on PowerShell 7' (Has $out 'times in [A-Za-z_]+/[A-Za-z_/+-]+ \(UTC') }
+		else { Check 'ls footer says local time on 5.1 (no IANA lookup), not made-up initials' (Has $out 'times in local time \(UTC') }
 		Check 'ls table has no colour when piped' (-not (Has $out "$([char]27)\["))
+		Check 'no local line without local-llm (or with CSW_LOCAL=0)' (-not (Has $out '^  local '))
+		# claude-local line: a stand-in local-llm.cmd answers like `local-llm status --code`
+		$env:CSW_LOCAL = $null
+		[IO.File]::WriteAllText("$W\bin\local-llm.cmd", "@echo coder @ http://127.0.0.1:11434`r`n")
+		Check 'ls ends with the local model line when local-llm is installed' (Has (C ls) '^  local      coder @ 127\.0\.0\.1:11434 . no usage limits . claude-local\r?$')
+		[IO.File]::WriteAllText("$W\bin\local-llm.cmd", "@exit /b 3`r`n")
+		Check 'ls says when no local model answers' (Has (C ls) '^  local      no local model reachable')
+		Remove-Item -LiteralPath "$W\bin\local-llm.cmd"
+		$env:CSW_LOCAL = '0'
 		$env:CSW_TTL = '99999'
 		$out = C ls --utc
 		Check 'ls --utc shows reset date and time in UTC' (Has $out 'x .*Jan 01 00:00 \(.*Jan 05 00:00 \(')
@@ -363,6 +374,7 @@ try {
 	try { Invoke-WebRequest "http://127.0.0.1:$port/stop" -UseBasicParsing -TimeoutSec 5 | Out-Null } catch { }
 	$ps.Dispose(); $rs.Dispose()
 	$env:PATH = $OrigPath
+	$env:CSW_LOCAL = $null
 	if ($env:CSW_REG_ROOT -like 'HKCU:\Software\csw-test-*') { Remove-Item -LiteralPath $env:CSW_REG_ROOT -Recurse -Force -ErrorAction SilentlyContinue }
 	$env:CSW_REG_ROOT = $null
 	$env:CSW_NO_PROMPT = $null

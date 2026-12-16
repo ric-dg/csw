@@ -358,13 +358,42 @@ rows() {
 
 # which clock the RESETS column uses; "PST" alone is ambiguous, so show the offset too
 tz_note() {
-	local z off
+	local z off name
 	if [ "${CSW_UTC-}" = 1 ]; then echo "times in UTC (csw ls without --utc: local time)"; return; fi
 	z=$(date '+%Z %z %H:%M')
 	off=${z#* }
 	off=${off%% *}
+	name=${z%% *}
+	# a shell on Windows (busybox-w32, Git Bash) makes %Z from the Windows zone name's initials ("MPST"),
+	# which looks like a real abbreviation but is not one
+	[ "${OS-}" != Windows_NT ] || name='local time'
 	printf 'times in %s (UTC%s:%s) · %s here = %s UTC · csw ls --utc for UTC\n' \
-		"${z%% *}" "${off%??}" "${off#???}" "${z##* }" "$(date -u +%H:%M)"
+		"$name" "${off%??}" "${off#???}" "${z##* }" "$(date -u +%H:%M)"
+}
+
+# claude-local = Claude Code on a local Ollama model (`local-llm code`, a separate tool from the
+# claude-best-practices kit): when local-llm is installed, ls ends with one line saying which model
+# answers. Asked while the readings are fetched (fetch_all's wait covers it); CSW_LOCAL=0 hides it.
+local_start() {
+	LOCAL_OUT=
+	if [ "${CSW_LOCAL-1}" = 0 ] || ! command -v local-llm >/dev/null 2>&1; then return 0; fi
+	[ -d "$CACHE" ] || mkdir -p "$CACHE"
+	LOCAL_OUT=$CACHE/local-llm.txt
+	local-llm status --code >"$LOCAL_OUT" 2>/dev/null </dev/null &
+}
+
+local_line() {
+	local s host
+	[ -n "${LOCAL_OUT-}" ] || return 0
+	wait
+	s=$(cat "$LOCAL_OUT" 2>/dev/null) || s=
+	case $s in
+	*' @ '*)
+		host=${s#* @ }
+		printf '  %-10s %s @ %s · no usage limits · claude-local\n' local "${s%% @ *}" "${host#*://}"
+		;;
+	*) printf '  %-10s %s\n' local 'no local model reachable (Ollama not running?)' ;;
+	esac
 }
 
 table() { # table [color]
@@ -566,8 +595,10 @@ main() {
 	'') cmd_pick ;;
 	ls | list)
 		need_net
+		local_start
 		fetch_all
 		case " $* " in *' --color '*) table color ;; *) if [ -t 1 ]; then table color; else table; fi ;; esac
+		local_line
 		tz_note
 		;;
 	watch)
@@ -575,9 +606,11 @@ main() {
 		sec=$TTL
 		for b in "$@"; do case $b in '' | *[!0-9]*) ;; *) sec=$b ;; esac; done
 		while :; do
+			local_start
 			fetch_all
 			printf '\033[H\033[2J%s\n' "$(date '+%H:%M:%S')"
 			table color
+			local_line
 			tz_note
 			sleep "$sec"
 		done

@@ -435,16 +435,40 @@ function Get-TzNote {
 	$now = Get-Date
 	$tz = [TimeZoneInfo]::Local
 	# Windows has no zone abbreviations ("Malay Peninsula Standard Time"): the IANA name (Asia/Singapore) is the
-	# unambiguous one, available from .NET 6 (PowerShell 7.2+); 5.1 falls back to the initials of the Windows name
-	$iana = $null
-	$m = [TimeZoneInfo].GetMethod('TryConvertWindowsIdToIanaId', [Type[]]@([string], [string].MakeByRefType()))
-	if ($m) { $ref = [object[]]@($tz.Id, $null); if ($m.Invoke($null, $ref)) { $iana = $ref[1] } }
-	$name = if ($iana) { $iana } elseif ($tz.IsDaylightSavingTime($now)) { $tz.DaylightName } else { $tz.StandardName }
-	if ($name -match ' ') { $name = (($name -split ' ' | Where-Object { $_ } | ForEach-Object { $_.Substring(0, 1).ToUpper() }) -join '') }
+	# unambiguous one, available from .NET 6 (PowerShell 7.2+). Without it (5.1) "local time": initials of the
+	# Windows name ("MPST") look like a real abbreviation but are not one. Linux/macOS ids are IANA already.
+	$name = 'local time'
+	if ($tz.Id -match '/') { $name = $tz.Id } else {
+		$m = [TimeZoneInfo].GetMethod('TryConvertWindowsIdToIanaId', [Type[]]@([string], [string].MakeByRefType()))
+		if ($m) { $ref = [object[]]@($tz.Id, $null); if ($m.Invoke($null, $ref)) { $name = $ref[1] } }
+	}
 	$off = $tz.GetUtcOffset($now)
 	$sign = if ($off -lt [TimeSpan]::Zero) { '-' } else { '+' }
 	$dot = [string][char]0x00B7
 	'times in {0} (UTC{1}{2:00}:{3:00}) {4} {5} here = {6} UTC {4} csw ls --utc for UTC' -f $name, $sign, [math]::Abs($off.Hours), [math]::Abs($off.Minutes), $dot, $now.ToString('HH:mm'), $now.ToUniversalTime().ToString('HH:mm')
+}
+
+# claude-local = Claude Code on a local Ollama model (`local-llm code`, a separate tool from the
+# claude-best-practices kit): when local-llm.cmd is installed, ls ends with one line saying which model answers.
+# Started before the readings are fetched and read after the table; CSW_LOCAL=0 hides it. cmd /d: no AutoRun.
+function Start-LocalStatus {
+	if ($env:CSW_LOCAL -eq '0') { return $null }
+	$c = Get-Command local-llm.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+	if (-not $c) { return $null }
+	$psi = New-Object Diagnostics.ProcessStartInfo $env:ComSpec, ('/d /c ""{0}" status --code 2>nul"' -f $c.Source)
+	$psi.UseShellExecute = $false
+	$psi.RedirectStandardOutput = $true
+	$psi.CreateNoWindow = $true
+	try { [Diagnostics.Process]::Start($psi) } catch { $null }
+}
+
+function Show-LocalLine($p) {
+	if (-not $p) { return }
+	$out = $p.StandardOutput.ReadToEnd().Trim()
+	$p.WaitForExit()
+	$dot = [string][char]0x00B7
+	if ($out -match '^(\S+) @ (?:\w+://)?(\S+)$') { '  {0,-10} {1} @ {2} {3} no usage limits {3} claude-local' -f 'local', $Matches[1], $Matches[2], $dot }
+	else { '  {0,-10} {1}' -f 'local', 'no local model reachable (Ollama not running?)' }
 }
 
 # --- commands ----------------------------------------------------------------
@@ -640,18 +664,22 @@ function Main($argv) {
 	switch ($cmd) {
 		'' { Cmd-Pick }
 		{ $_ -in 'ls', 'list' } {
+			$lp = Start-LocalStatus
 			Update-Readings
 			Show-Table ($rest -contains '--color' -or -not [Console]::IsOutputRedirected)
+			Show-LocalLine $lp
 			Get-TzNote
 		}
 		'watch' {
 			$sec = $TTL
 			foreach ($b in $rest) { if ($b -match '^\d+$') { $sec = [int]$b } }
 			while ($true) {
+				$lp = Start-LocalStatus
 				Update-Readings
 				Write-Host -NoNewline "$Esc[H$Esc[2J"
 				Get-Date -Format 'HH:mm:ss'
 				Show-Table $true
+				Show-LocalLine $lp
 				Get-TzNote
 				Start-Sleep -Seconds $sec
 			}

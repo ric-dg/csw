@@ -81,6 +81,18 @@ run_suite() { # run_suite SHELL CLIENT: runs in a subshell; prints its own count
 	check "ls shows z's Fable weekly limit" has_text "$out" 'z .*Fable 7%'
 	check "ls shows - for an account without per-model limits" has_text "$out" 'y .*33%.* - '
 	check "ls footer names the time zone with its UTC offset" has_text "$out" 'times in .*(UTC[+-][0-9][0-9]:[0-9][0-9])'
+	check "no local line without local-llm" fails_text "$out" '^  local '
+	# claude-local line: a stand-in local-llm answers like `local-llm status --code`
+	printf '#!/bin/sh\necho "coder @ http://127.0.0.1:11434"\n' >"$W/bin/local-llm"
+	chmod +x "$W/bin/local-llm"
+	check "ls ends with the local model line when local-llm is installed" has_text "$(c ls 2>/dev/null)" \
+		'^  local      coder @ 127.0.0.1:11434 · no usage limits · claude-local$'
+	check "CSW_LOCAL=0 hides the local line" fails_text "$(CSW_LOCAL=0 c ls 2>/dev/null)" '^  local '
+	printf '#!/bin/sh\nexit 3\n' >"$W/bin/local-llm"
+	check "ls says when no local model answers" has_text "$(c ls 2>/dev/null)" '^  local      no local model reachable'
+	rm -f "$W/bin/local-llm"
+	check "a shell on Windows says local time, not made-up initials" has_text "$(OS=Windows_NT c ls 2>/dev/null)" \
+		'times in local time (UTC'
 	out=$(CSW_TTL=99999 c ls --utc 2>/dev/null)
 	check "ls --utc shows the reset date and time in UTC" has_text "$out" 'x .*Jan 01 00:00 (.*Jan 05 00:00 ('
 	check "ls --utc footer says UTC" has_text "$out" '^times in UTC'
