@@ -12,7 +12,7 @@ $ csw ls
 times in PST (UTC+08:00) · 10:20 here = 02:20 UTC · csw ls --utc for UTC
 ```
 
-- **A single POSIX `sh` script.** Needs `jq` and `curl` or `wget` (optionally `fzf`);
+- **A single POSIX `sh` script** (plus a PowerShell port for Windows, see below). Needs `jq` and `curl` or `wget` (optionally `fzf`);
   no Python, no Node, no daemon. Runs on laptops and servers alike: dash, bash,
   BusyBox ash.
 - **Shared history, separate logins.** Every account can resume every conversation.
@@ -52,8 +52,39 @@ mksh), [Claude Code](https://docs.claude.com/en/docs/claude-code/setup), `jq` �
 and `curl` or `wget`. `fzf` is optional. Anything missing is reported with the install
 command for your system.
 
-## Use
+### Windows (PowerShell / cmd)
 
+Native Windows has its own port, `csw.ps1` (PowerShell 7, also Windows PowerShell 5.1)
+with a `csw.cmd` shim so it also works from cmd.exe. Same commands, same data layout
+(`%USERPROFILE%\.local\share\claude-accounts` etc.), no `jq`/`curl`/`sh` needed.
+
+```powershell
+irm https://raw.githubusercontent.com/ric-dg/csw/main/install.ps1 -OutFile $env:TEMP\csw-install.ps1
+pwsh -NoProfile -File $env:TEMP\csw-install.ps1 -AddProfile -AddToPath
+# options: -Version X.Y.Z  -BinDir DIR  -CmdAlias  -Uninstall [-Purge]
+```
+
+The installer puts `csw.ps1` and `csw.cmd` in `%USERPROFILE%\.local\bin` (no admin),
+verifies their SHA-256 against the release's `csw-windows.sha256`, and:
+`-AddProfile` adds the fast `claude` function to your PowerShell profile,
+`-AddToPath` adds the folder to your user PATH, `-CmdAlias` makes `claude` run csw in
+cmd.exe too (a doskey macro in the cmd AutoRun value). From a clone, use
+`pwsh -File install.ps1 -From . ...`. Then `csw add work`, `csw ls`, as below.
+
+- Shared history uses **directory junctions** (no admin, no Developer Mode). The
+  three shared files (`history.jsonl`, `settings.json`, `CLAUDE.md`) become symlinks if
+  Windows lets you create them (Developer Mode), otherwise hard links on the same drive.
+  A hard link breaks if a program replaces the file instead of writing into it; `csw
+  relink` (or the next `csw run`) re-shares it.
+- `csw init pwsh` prints the `claude` function (what `-AddProfile` installs); `csw init
+  cmd` prints the doskey macro.
+- Not ported: the file-permission check of `csw doctor` (your profile folder is already
+  private by its ACL), and `jq`'s version check (no `jq`).
+- Logins live in `~\.claude*\.credentials.json` on Windows like on Linux, so accounts
+  work the same. Account folders from another OS can't be shared over a network drive:
+  junctions are local.
+
+## Use
 ```sh
 csw add work          # create an account and sign in (repeat per account)
 csw add personal
@@ -121,6 +152,7 @@ Your conversations in `~/.claude` are never touched.
 ## Development
 
 ```sh
+pwsh -NoProfile -File tests\run.ps1   # Windows port: pwsh 7 and Windows PowerShell 5.1 (no Pester needed)
 tests/run.sh                 # every scenario x {dash, bash, busybox ash} x {curl, GNU wget, BusyBox wget}
 shellcheck csw install.sh tests/run.sh tests/fakes/*
 ```

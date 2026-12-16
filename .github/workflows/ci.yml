@@ -26,3 +26,18 @@ jobs:
       # every scenario under dash, bash and busybox ash, each with curl, GNU wget and BusyBox wget
       - name: Test
         run: SHELLS="dash bash busybox-ash" sh tests/run.sh
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Lint
+        shell: pwsh
+        run: |
+          Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
+          Invoke-ScriptAnalyzer -Path csw.ps1, install.ps1, tests/run.ps1 -Severity Error -EnableExit
+      - name: Test (pwsh 7 and Windows PowerShell 5.1)
+        shell: pwsh
+        run: pwsh -NoProfile -File tests/run.ps1
