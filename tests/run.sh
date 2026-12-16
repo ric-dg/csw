@@ -88,6 +88,29 @@ run_suite() { # run_suite SHELL CLIENT: runs in a subshell; prints its own count
 	check "ls ends with the local model line when local-llm is installed" has_text "$(c ls 2>/dev/null)" \
 		'^  local      coder @ 127.0.0.1:11434 · no usage limits · claude-local$'
 	check "CSW_LOCAL=0 hides the local line" fails_text "$(CSW_LOCAL=0 c ls 2>/dev/null)" '^  local '
+	# the picker (plain menu: no terminal, no fzf here): typing local starts claude-local, the account stays
+	printf '#!/bin/sh\ncase ${1-} in code) echo started >"$FAKE_STATE/local-started" ;; *) echo "coder @ http://127.0.0.1:11434" ;; esac\n' >"$W/bin/local-llm"
+	before=$(cat "$W/state/claude-accounts/current")
+	echo local | c >/dev/null 2>&1
+	check "picker: local starts claude-local" [ -s "$FAKE_STATE/local-started" ]
+	check "picker: local keeps the current account" [ "$(cat "$W/state/claude-accounts/current")" = "$before" ]
+	# a local account: shared history like any account, Claude Code on the local model, no login, never "best"
+	printf '#!/bin/sh\ncase ${1-} in code) echo "${LOCAL_LLM_CONFIG_DIR-}" >"$FAKE_STATE/local-started" ;; *) echo "coder @ http://127.0.0.1:11434" ;; esac\n' >"$W/bin/local-llm"
+	c add loc --local >/dev/null
+	check "add --local: shared links and the marker, no login" \
+		sh -c '[ -L "$0/loc/projects" ] && [ -e "$0/loc/.csw-local" ] && [ ! -e "$0/loc/.credentials.json" ]' "$R"
+	out=$(c ls 2>/dev/null)
+	check "ls: the local account's row names the model" has_text "$out" '^  loc .*coder @ 127.0.0.1:11434 · no usage limits'
+	check "ls: no separate local line once a local account exists" fails_text "$out" '^  local '
+	check "login refuses a local account" fails login loc
+	check "best never picks the local account" fails_text "$(c best 2>&1)" 'now using loc'
+	c use loc >/dev/null
+	rm -f "$FAKE_STATE/local-started"
+	c run >/dev/null 2>&1
+	check "run on a local account: local-llm code in that account's folder" grep -qx "$R/loc" "$FAKE_STATE/local-started"
+	check "init sh: the fast path hands a local account to csw run" has_text "$(c init sh)" 'csw-local'
+	c use "$before" >/dev/null
+	echo loc | c rm loc >/dev/null
 	printf '#!/bin/sh\nexit 3\n' >"$W/bin/local-llm"
 	check "ls says when no local model answers" has_text "$(c ls 2>/dev/null)" '^  local      no local model reachable'
 	rm -f "$W/bin/local-llm"

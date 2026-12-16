@@ -12,6 +12,8 @@
 #   csw run [ARGS]      start Claude with the current account (the `claude` function does this)
 #   csw auto [PCT|off]  on start, switch away when the current account's 5h use >= PCT
 #   csw add NAME        add an account (shares the ~/.claude history), then sign in
+#   csw add NAME --local  a local-model account: Claude Code on Ollama (local-llm code),
+#                       same shared history, no login, no usage limits
 #   csw login NAME      sign in again
 #   csw rm NAME         forget an account (asks you to retype the name)
 #   csw relink          re-apply the shared links
@@ -49,6 +51,7 @@ $CLIENT_ID = '9d1c250a-e61b-44d9-88ed-5944d1962f5e' # Claude Code's public OAuth
 $BETA = 'oauth-2025-04-20'
 $SHARE_DIRS = 'projects file-history session-env todos plans skills agents commands output-styles plugins paste-cache'.Split(' ')
 $SHARE_FILES = 'history.jsonl settings.json CLAUDE.md'.Split(' ')
+$LOCAL_MARK = '.csw-local' # in an account folder: a local-model account (csw add NAME --local)
 $UTC = $false
 $Utf8 = New-Object System.Text.UTF8Encoding($false)
 $Esc = [char]27
@@ -84,7 +87,8 @@ function ConvertFrom-JsonText($t) { # keep ISO timestamps as strings on PowerShe
 	if ($JsonDateKind) { $t | ConvertFrom-Json -DateKind String } else { $t | ConvertFrom-Json }
 }
 function Read-Json($path) {
-	try { ConvertFrom-JsonText (Get-Content -LiteralPath $path -Raw) } catch { $null }
+	# UTF-8 like Write-Text (Windows PowerShell 5.1's Get-Content reads the ANSI code page: "·" became "Â·")
+	try { ConvertFrom-JsonText ([IO.File]::ReadAllText($path, $Utf8)) } catch { $null }
 }
 
 # --- links (directory junctions; files: symlink if allowed, else hard link) --------
@@ -316,6 +320,7 @@ function Update-Readings([switch]$force) {
 		$out = Join-Path $CACHE "$a.json"
 		if (-not $force -and $TTL -gt 0 -and (Test-Path -LiteralPath $out) -and (Get-Item -LiteralPath $out).Length -gt 0 -and
 			((Get-Date) - (Get-Item -LiteralPath $out).LastWriteTime).TotalSeconds -lt $TTL) { continue }
+		if (Test-LocalAccount $a) { Write-LocalJson $out; continue }
 		$c = Join-Path (Join-Path $ROOT $a) '.credentials.json'
 		if (-not (Test-Path -LiteralPath $c) -or (Get-Item -LiteralPath $c).Length -eq 0) { Write-Err $out "not logged in (csw login $a)"; continue }
 		$st = Get-LoginState $c
@@ -377,6 +382,10 @@ function Get-Rows {
 		if ($a -eq $cur) { $note += 'current' }
 		if (Test-InUse $a) { $note += 'running' }
 		$note = $note -join ', '
+		if ($j -and $j.local) {
+			[pscustomobject]@{ Name = $a; Five = '-'; FiveReset = ''; Seven = '-'; SevenReset = ''; Scoped = '-'; Note = (@([string]$j.local, $note) | Where-Object { $_ }) -join ', ' }
+			continue
+		}
 		if (-not $j -or $j.error) {
 			$e = if ($j) { [string]$j.error } else { 'no reading yet' }
 			[pscustomobject]@{ Name = $a; Five = '-'; FiveReset = ''; Seven = '-'; SevenReset = ''; Scoped = '-'; Note = $e }
@@ -451,11 +460,33 @@ function Get-TzNote {
 # claude-local = Claude Code on a local Ollama model (`local-llm code`, a separate tool from the
 # claude-best-practices kit): when local-llm.cmd is installed, ls ends with one line saying which model answers.
 # Started before the readings are fetched and read after the table; CSW_LOCAL=0 hides it. cmd /d: no AutoRun.
+function Get-LocalCmd { (Get-Command local-llm.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source }
+function Test-LocalAccount($a) { Test-Path -LiteralPath (Join-Path (Join-Path $ROOT $a) $LOCAL_MARK) }
+
+# a local account's "reading": which model answers (one line, cached like a usage reading)
+function Write-LocalJson($out) {
+	$c = Get-LocalCmd
+	$p = if ($c) { New-LocalStatus $c } else { $null }
+	$s = if ($p) { $o = $p.StandardOutput.ReadToEnd().Trim(); $p.WaitForExit(); $o } else { '' }
+	$dot = [string][char]0x00B7
+	$s = if ($s -match '^(\S+) @ (?:\w+://)?(\S+)$') { '{0} @ {1} {2} no usage limits' -f $Matches[1], $Matches[2], $dot }
+		elseif ($c) { 'no local model reachable (Ollama not running?)' } else { 'local-llm not installed' }
+	Write-Text $out ((@{ local = $s } | ConvertTo-Json -Compress) + "`n")
+}
+
 function Start-LocalStatus {
 	if ($env:CSW_LOCAL -eq '0') { return $null }
+	foreach ($a in Get-Accounts) { if (Test-LocalAccount $a) { return $null } } # its own row says it
 	$c = Get-Command local-llm.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 	if (-not $c) { return $null }
-	$psi = New-Object Diagnostics.ProcessStartInfo $env:ComSpec, ('/d /c ""{0}" status --code 2>nul"' -f $c.Source)
+	$script:LocalCmd = $c.Source
+	New-LocalStatus $c.Source
+}
+
+# `local-llm.cmd status --code` as a process with its output redirected (an argument string of our own: calling
+# cmd.exe through PowerShell 5.1's native-argument passing mangles the nested quotes)
+function New-LocalStatus($cmdPath) {
+	$psi = New-Object Diagnostics.ProcessStartInfo $env:ComSpec, ('/d /c ""{0}" status --code 2>nul"' -f $cmdPath)
 	$psi.UseShellExecute = $false
 	$psi.RedirectStandardOutput = $true
 	$psi.CreateNoWindow = $true
@@ -469,6 +500,13 @@ function Show-LocalLine($p) {
 	$dot = [string][char]0x00B7
 	if ($out -match '^(\S+) @ (?:\w+://)?(\S+)$') { '  {0,-10} {1} @ {2} {3} no usage limits {3} claude-local' -f 'local', $Matches[1], $Matches[2], $dot }
 	else { '  {0,-10} {1}' -f 'local', 'no local model reachable (Ollama not running?)' }
+}
+
+# picking the local row starts claude-local (the current account stays); an account named "local" wins
+function Select-Local($a) {
+	if ($a -ne 'local' -or -not $script:LocalCmd -or (Test-Path -LiteralPath (Join-Path $ROOT 'local'))) { return }
+	& $script:LocalCmd code
+	exit $LASTEXITCODE
 }
 
 # --- commands ----------------------------------------------------------------
@@ -517,6 +555,15 @@ function Cmd-Run($arguments) {
 		}
 	}
 	if (@(Get-Unshared (Join-Path $ROOT $cur)).Count -gt 0) { Link-Account $cur } # cheap: attribute reads only, no processes
+	if (Test-LocalAccount $cur) { # Claude Code on the local model, in this account's (shared) folder
+		# the .ps1 launcher runs in this process (arguments intact); the .cmd one as a fallback
+		$l = Get-Command local-llm.ps1 -CommandType ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1
+		if (-not $l) { $l = Get-Command local-llm.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 }
+		if (-not $l) { Die "'$cur' is a local account and needs local-llm (the claude-best-practices kit)" }
+		$env:LOCAL_LLM_CONFIG_DIR = Join-Path $ROOT $cur
+		& $l.Source code @arguments
+		exit $LASTEXITCODE
+	}
 	$null = Get-Claude
 	$env:CLAUDE_CONFIG_DIR = Join-Path $ROOT $cur
 	Invoke-Claude $arguments
@@ -525,33 +572,37 @@ function Cmd-Run($arguments) {
 function Cmd-Pick {
 	$all = Get-Accounts
 	if ($all.Count -eq 0) { Die 'no accounts yet: csw add NAME' }
+	$lp = Start-LocalStatus
 	Update-Readings
 	if ((Test-Cmd fzf) -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
 		$me = Join-Path $PSScriptRoot 'csw.cmd'
 		if (-not (Test-Path -LiteralPath $me)) { $me = $null }
-		$hdr = 'enter: use | ctrl-o: use + start claude | ctrl-b: best | ctrl-r: refresh | esc: quit' + "`n" + (Get-TzNote)
+		$hdr = 'enter: use | ctrl-o: use + start claude | local: start claude-local | ctrl-b: best | ctrl-r: refresh | esc: quit' + "`n" + (Get-TzNote)
 		$fz = @('--ansi', '--header-lines=1', '--no-sort', '--layout=reverse', '--height=60%', '--prompt=account> ', '--info=hidden', "--header=$hdr", '--expect=enter,ctrl-o')
 		if ($me) {
 			$u = if ($UTC) { ' --utc' } else { '' }
 			$fz += "--bind=ctrl-r:reload(set CSW_TTL=0&& `"$me`" ls --color$u)"
 			$fz += "--bind=ctrl-b:execute-silent(`"$me`" best)+reload(`"$me`" ls --color$u)"
 		}
-		$out = @(Show-Table $true | & fzf @fz)
+		$out = @(& { Show-Table $true; Show-LocalLine $lp } | & fzf @fz)
 		if ($out.Count -lt 2) { return }
 		$key = $out[0]
 		$a = ($out[1] -replace "$Esc\[[0-9;]*m", '').Trim() -split '\s+'
 		$a = if ($a[0] -eq '*') { $a[1] } else { $a[0] }
 		if (-not $a) { return }
+		Select-Local $a
 		Set-Current $a
 		Write-Output "csw: now using $a"
 		if ($key -eq 'ctrl-o') { Cmd-Run @() }
 	} else {
 		if (-not (Test-Cmd fzf)) { Warn 'tip: for an interactive picker: scoop install fzf (or winget install fzf)' }
 		Show-Table $false
-		Write-Host -NoNewline ("account to use (empty = keep {0}): " -f (Get-Current))
+		Show-LocalLine $lp
+		Write-Host -NoNewline ("account to use (empty = keep {0}{1}): " -f (Get-Current), $(if ($lp) { '; local = claude-local' } else { '' }))
 		$a = [Console]::In.ReadLine()
 		if (-not $a) { return }
 		$a = $a.Trim()
+		Select-Local $a
 		if (-not (Test-Path -LiteralPath (Join-Path $ROOT $a) -PathType Container) -or $a -notmatch '^[A-Za-z0-9_-]+$') { Die "no account '$a'" }
 		Set-Current $a
 		Write-Output "csw: now using $a"
@@ -572,7 +623,7 @@ function claude {
 	$a = ''
 	if (-not (Test-Path (Join-Path $s 'auto')) -and (Test-Path (Join-Path $s 'current'))) { $a = "$(Get-Content (Join-Path $s 'current') -TotalCount 1)".Trim() }
 	$p = if ($a -match '^[A-Za-z0-9_-]+$') { Get-Item (Join-Path $r "$a\projects") -Force -ErrorAction SilentlyContinue }
-	if ($p -and ($p.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+	if ($p -and ($p.Attributes -band [IO.FileAttributes]::ReparsePoint) -and -not (Test-Path (Join-Path $r "$a\.csw-local"))) {
 		$exe = (Get-Command claude -CommandType Application, ExternalScript -ErrorAction Stop | Select-Object -First 1).Source
 		$old = $env:CLAUDE_CONFIG_DIR
 		$env:CLAUDE_CONFIG_DIR = Join-Path $r $a
@@ -615,7 +666,7 @@ function Cmd-Doctor {
 		$d = Join-Path $ROOT $a
 		$cred = (Test-Path -LiteralPath (Join-Path $d '.credentials.json')) -and (Get-Item -LiteralPath (Join-Path $d '.credentials.json')).Length -gt 0
 		$un = @(Get-Unshared $d)
-		'  {0,-10} login:{1,-4} shared:{2,-4}{3}{4}' -f $a, $(if ($cred) { 'yes' } else { 'NO' }), $(if ($un.Count -eq 0) { 'yes' } else { 'NO' }), $(if ($a -eq $cur) { '  (current)' }), $(if ($un.Count) { "  not shared: $($un -join ' ') (csw relink)" })
+		'  {0,-10} login:{1,-5} shared:{2,-4}{3}{4}' -f $a, $(if (Test-LocalAccount $a) { 'local' } elseif ($cred) { 'yes' } else { 'NO' }), $(if ($un.Count -eq 0) { 'yes' } else { 'NO' }), $(if ($a -eq $cur) { '  (current)' }), $(if ($un.Count) { "  not shared: $($un -join ' ') (csw relink)" })
 	}
 	if (Test-Path -LiteralPath $ROOT) {
 		try {
@@ -712,8 +763,16 @@ function Main($argv) {
 			Test-Name $n
 			$null = Get-Claude
 			if (Test-Path -LiteralPath (Join-Path $ROOT $n)) { Die "account '$n' exists (csw login $n to sign in again)" }
+			$opt = if ($rest.Count -gt 1) { [string]$rest[1] } else { '' }
+			if ($opt -and $opt -ne '--local') { Die 'usage: csw add NAME [--local]' }
 			Link-Account $n
 			if (-not (Test-Path -LiteralPath (Join-Path $STATE 'current') -PathType Leaf) -or (Get-Item -LiteralPath (Join-Path $STATE 'current')).Length -eq 0) { Set-Current $n }
+			if ($opt -eq '--local') {
+				Write-Text (Join-Path (Join-Path $ROOT $n) $LOCAL_MARK) ''
+				"csw: local account '$n' created: Claude Code on the local model (local-llm code), shared history"
+				if (-not (Get-LocalCmd)) { Warn 'local-llm is not installed yet (the claude-best-practices kit)' }
+				return
+			}
 			"csw: account '$n' created; signing in..."
 			Invoke-Login $n
 		}
@@ -722,6 +781,7 @@ function Main($argv) {
 			Test-Name $n
 			$null = Get-Claude
 			if (-not (Test-Path -LiteralPath (Join-Path $ROOT $n) -PathType Container)) { Die "no account '$n' (csw add $n)" }
+			if (Test-LocalAccount $n) { Die "'$n' is a local account: no login" }
 			Invoke-Login $n
 		}
 		{ $_ -in 'rm', 'remove' } {

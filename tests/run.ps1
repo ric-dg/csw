@@ -176,6 +176,28 @@ try {
 		$env:CSW_LOCAL = $null
 		[IO.File]::WriteAllText("$W\bin\local-llm.cmd", "@echo coder @ http://127.0.0.1:11434`r`n")
 		Check 'ls ends with the local model line when local-llm is installed' (Has (C ls) '^  local      coder @ 127\.0\.0\.1:11434 . no usage limits . claude-local\r?$')
+		# the picker (plain menu: input is redirected): typing local starts claude-local, the account stays
+		[IO.File]::WriteAllText("$W\bin\local-llm.cmd", "@echo off`r`nif `"%1`"==`"code`" (echo started> `"%~dp0local-started.txt`"& exit /b 0)`r`necho coder @ http://127.0.0.1:11434`r`n")
+		$before = (Get-Content "$W\state\claude-accounts\current" -Raw).Trim()
+		$null = 'local' | & $exe.Source -NoProfile -ExecutionPolicy Bypass -File $Csw 2>&1
+		Check 'picker: local starts claude-local' (Test-Path "$W\bin\local-started.txt")
+		Check 'picker: local keeps the current account' ((Get-Content "$W\state\claude-accounts\current" -Raw).Trim() -eq $before)
+		# a local account: shared history like any account, Claude Code on the local model, no login, never "best"
+		[IO.File]::WriteAllText("$W\bin\local-llm.ps1", "if (`$args[0] -eq 'code') { [IO.File]::WriteAllText('$W\local-started.txt', [string]`$env:LOCAL_LLM_CONFIG_DIR); exit 0 }`r`n")
+		$null = C add loc --local
+		Check 'add --local: shared links and the marker, no login' (((Get-Item "$R\loc\projects" -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -and (Test-Path "$R\loc\.csw-local") -and -not (Test-Path "$R\loc\.credentials.json"))
+		$out = C ls
+		Check "ls: the local account's row names the model" (Has $out '^  loc .*coder @ 127\.0\.0\.1:11434 . no usage limits')
+		Check 'ls: no separate local line once a local account exists' (-not (Has $out '^  local '))
+		Check 'login refuses a local account' (Fails login loc)
+		Check 'best never picks the local account' (-not (Has (C best) 'now using loc'))
+		$null = C use loc
+		$null = C run
+		Check "run on a local account: local-llm code in that account's folder" ((Test-Path "$W\local-started.txt") -and (Get-Content "$W\local-started.txt" -Raw) -eq "$R\loc")
+		Check 'init pwsh: the fast path hands a local account to csw run' (Has (C init pwsh) 'csw-local')
+		$null = C use $before
+		$null = 'loc' | & $exe.Source -NoProfile -ExecutionPolicy Bypass -File $Csw rm loc 2>&1
+		Remove-Item -LiteralPath "$W\bin\local-llm.ps1"
 		[IO.File]::WriteAllText("$W\bin\local-llm.cmd", "@exit /b 3`r`n")
 		Check 'ls says when no local model answers' (Has (C ls) '^  local      no local model reachable')
 		Remove-Item -LiteralPath "$W\bin\local-llm.cmd"
