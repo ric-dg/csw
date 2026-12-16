@@ -237,7 +237,11 @@ function Install-Csw {
 			Write-Safe $p ($cur + $block)
 			Say "added the claude function to $p (open a new terminal)"
 		}
-	} elseif (-not $skipProfileHint) {
+	} elseif ($skipProfileHint) {
+	} elseif (Test-LinkedPath $profilePath) {
+		Say "your PowerShell profile is a link ($profilePath): if it does not set up csw already, add to it:"
+		Say '  csw init pwsh | Out-String | Invoke-Expression'
+	} else {
 		Say 'for the fast `claude` function: re-run with -AddProfile (or add: csw init pwsh | Out-String | Invoke-Expression)'
 	}
 	if ($CmdAlias) {
