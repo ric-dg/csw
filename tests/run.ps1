@@ -1,0 +1,266 @@
+# csw.ps1 test suite for Windows: no network and no real logins. A fake claude.cmd and an
+# in-process HTTP listener emulate Claude Code and Anthropic's two endpoints. Every
+# scenario runs under each available PowerShell (pwsh 7, Windows PowerShell 5.1).
+# Everything happens in a temporary USERPROFILE; your real accounts are never touched.
+#
+#   pwsh -NoProfile -File tests\run.ps1
+#   pwsh -NoProfile -File tests\run.ps1 -Shells pwsh -Work C:\some\temp\dir
+param(
+	[string[]]$Shells = @('pwsh', 'powershell'),
+	[string]$Work = (Join-Path ([IO.Path]::GetTempPath()) ('csw-test.' + [guid]::NewGuid().ToString('N').Substring(0, 8)))
+)
+$ErrorActionPreference = 'Stop'
+$Repo = Split-Path -Parent $PSScriptRoot
+$Csw = Join-Path $Repo 'csw.ps1'
+$Inst = Join-Path $Repo 'install.ps1'
+$script:Pass = 0
+$script:Fail = 0
+$script:Label = ''
+$OrigPath = $env:PATH
+
+function Check($desc, [bool]$cond) {
+	if ($cond) { $script:Pass++ } else { $script:Fail++; Write-Host "  FAIL [$script:Label] $desc" }
+}
+function Has($text, $rx) { [regex]::IsMatch([string]$text, $rx, 'Multiline') }
+
+# --- fake Anthropic endpoints ------------------------------------------------------
+$listenerScript = {
+	param($port, $dir)
+	$l = New-Object System.Net.HttpListener
+	$l.Prefixes.Add("http://127.0.0.1:$port/")
+	$l.Start()
+	while ($true) {
+		$ctx = $l.GetContext()
+		$rq = $ctx.Request
+		$code = 200
+		$out = ''
+		$path = $rq.Url.AbsolutePath
+		$body = ''
+		if ($rq.HasEntityBody) { $body = (New-Object IO.StreamReader($rq.InputStream)).ReadToEnd() }
+		if ($path -eq '/stop') { $ctx.Response.Close(); break }
+		if ($path -eq '/token') {
+			if ($rq.HttpMethod -eq 'POST' -and $body -match '"grant_type":"refresh_token"' -and $body -match '"refresh_token":"REFRESH-' -and $rq.ContentType -match 'application/json') {
+				$f = Join-Path $dir 'refreshes'
+				$n = 1 + $(if (Test-Path $f) { [int](Get-Content $f) } else { 0 })
+				Set-Content $f $n
+				$out = '{"access_token":"SECRET-fresh-' + $n + '","expires_in":28800,"refresh_token":"REFRESH-rotated","scope":"user:inference user:profile"}'
+			} else { $code = 400 }
+		} elseif ($path -eq '/usage') {
+			$tok = "$($rq.Headers['Authorization'])" -replace '^Bearer ', ''
+			if ($rq.Headers['anthropic-beta'] -ne 'oauth-2025-04-20' -or $tok -notmatch '^SECRET-' -or $tok -match 'fail') { $code = 500 }
+			else {
+				$u = if ($tok -match 'busy') { 92 } elseif ($tok -match 'mid') { 40 } else { 10 }
+				$sc = ''
+				if ($tok -match 'mid') { $sc = ',"limits":[{"kind":"session","percent":40},{"kind":"weekly_scoped","percent":7.4,"resets_at":"2099-01-05T00:00:00+00:00","scope":{"model":{"id":null,"display_name":"Fable"},"surface":null}}]' }
+				$out = '{"five_hour":{"utilization":' + $u + ',"resets_at":"2099-01-01T00:00:00.000000+00:00"},"seven_day":{"utilization":33.0,"resets_at":"2099-01-05T00:00:00+00:00"}' + $sc + '}'
+			}
+		} elseif ($path -like '/rel/*' -and (Test-Path (Join-Path $dir ($path.TrimStart('/'))))) {
+			$raw = [IO.File]::ReadAllBytes((Join-Path $dir ($path.TrimStart('/'))))
+		} else { $code = 404 }
+		$buf = if ($raw) { $raw } else { [Text.Encoding]::UTF8.GetBytes($out) }
+		$raw = $null
+		$ctx.Response.StatusCode = $code
+		$ctx.Response.ContentType = 'application/json'
+		$ctx.Response.OutputStream.Write($buf, 0, $buf.Length)
+		$ctx.Response.Close()
+	}
+	$l.Stop()
+}
+
+New-Item -ItemType Directory -Force -Path $Work | Out-Null
+$port = (Get-Random -Minimum 20000 -Maximum 60000)
+$fakeDir = Join-Path $Work 'fake'
+New-Item -ItemType Directory -Force -Path $fakeDir | Out-Null
+$rs = [runspacefactory]::CreateRunspace()
+$rs.Open()
+$ps = [powershell]::Create()
+$ps.Runspace = $rs
+$null = $ps.AddScript($listenerScript).AddArgument($port).AddArgument($fakeDir)
+$async = $ps.BeginInvoke()
+Start-Sleep -Milliseconds 500
+
+function Creds($dir, $access, $refresh, $expiresIn) {
+	$ms = [long](([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + $expiresIn) * 1000)
+	$j = '{"claudeAiOauth":{"accessToken":"' + $access + '","refreshToken":"' + $refresh + '","expiresAt":' + $ms +
+		',"scopes":["user:inference","user:profile"],"subscriptionType":"max"},"mcpOAuth":{"s":{"expiresAt":0,"note":"2099-01-01T00:00:00Z"}}}'
+	[IO.File]::WriteAllText((Join-Path $dir '.credentials.json'), $j)
+}
+
+try {
+	foreach ($sh in $Shells) {
+		$exe = Get-Command $sh -ErrorAction SilentlyContinue
+		if (-not $exe) { Write-Host "skipping $sh (not installed)"; continue }
+		$script:Label = $sh
+		$W = Join-Path $Work $sh
+		New-Item -ItemType Directory -Force -Path "$W\bin", "$W\shared\projects", "$W\home" | Out-Null
+		[IO.File]::WriteAllText("$W\bin\claude.cmd", "@echo CLAUDE dir=%CLAUDE_CONFIG_DIR% args=%*`r`n")
+		[IO.File]::WriteAllText("$W\shared\settings.json", '{"theme":"dark"}')
+		[IO.File]::WriteAllText("$W\shared\projects\canary.txt", 'keep me')
+		$env:USERPROFILE = "$W\home"
+		$env:XDG_DATA_HOME = "$W\data"; $env:XDG_STATE_HOME = "$W\state"; $env:XDG_CACHE_HOME = "$W\cache"
+		$env:CSW_SHARED = "$W\shared"
+		$env:CSW_TOKEN_URL = "http://127.0.0.1:$port/token"; $env:CSW_USAGE_URL = "http://127.0.0.1:$port/usage"
+		$env:CSW_TTL = $null
+		$env:PATH = "$W\bin;$Repo;$OrigPath"
+		$R = "$W\data\claude-accounts"
+		Remove-Item "$fakeDir\refreshes" -ErrorAction SilentlyContinue
+
+		function C { # run csw.ps1 in the shell under test; returns stdout+stderr as one string
+			$o = & $exe.Source -NoProfile -ExecutionPolicy Bypass -File $Csw @args 2>&1 | Out-String
+			$script:Exit = $LASTEXITCODE
+			$o
+		}
+		function Fails { $null = C @args; $script:Exit -ne 0 }
+
+		# basics
+		Check 'version' ((C version) -match '^csw 0\.\d+\.\d+')
+		$h = C help
+		Check 'help lists commands' ((Has $h 'csw ls') -and (Has $h 'csw init pwsh') -and -not (Has $h 'csw.ps1:'))
+		Check 'unknown command fails' (Fails nonsense)
+		Check 'bad names fail' ((Fails add 'a b') -and (Fails add '..\x') -and (Fails use '') -and (Fails add NUL))
+
+		# add: folders, junctions, shared files, first account becomes current
+		foreach ($a in 'x', 'y', 'z', 'w') { $null = C add $a }
+		Check 'add creates the account dir' (Test-Path "$R\x" -PathType Container)
+		$pj = Get-Item "$R\y\projects" -Force
+		Check 'projects is a junction' ($pj.LinkType -eq 'Junction')
+		Check 'junction points at the shared dir' (@($pj.Target)[0] -eq "$W\shared\projects")
+		Check 'junction shows shared content' ((Get-Content "$R\y\projects\canary.txt") -eq 'keep me')
+		Check 'settings.json is shared' ((Get-Content "$R\y\settings.json" -Raw) -eq '{"theme":"dark"}')
+		Check 'first account is current' ((Get-Content "$W\state\claude-accounts\current" -Raw).Trim() -eq 'x')
+		Check 'add existing fails' (Fails add x)
+		Creds "$R\x" 'SECRET-old' 'REFRESH-x' -100 # expired: must be refreshed
+		Creds "$R\y" 'SECRET-busy' 'REFRESH-y' 3600
+		Creds "$R\z" 'SECRET-mid' 'REFRESH-z' 3600
+
+		# ls: usage, refresh, rotation, no leftovers
+		$out = C ls
+		Check 'ls shows refreshed x at 10%' (Has $out 'x .*10%')
+		Check 'ls shows y at 92%' (Has $out 'y .*92%')
+		Check 'ls shows z at 40%' (Has $out 'z .*40%')
+		Check 'ls says w is not logged in' (Has $out 'w .*not logged in')
+		Check 'ls shows the per-model column' (Has $out 'MODEL 7-DAY')
+		Check "ls shows z's Fable weekly limit" (Has $out 'z .*Fable 7%')
+		Check 'ls shows - for an account without per-model limits' (Has $out 'y .*33%.* - ')
+		Check 'ls marks the current account' (Has $out '^\* x ')
+		Check 'ls footer names the zone with its UTC offset' (Has $out 'times in .*\(UTC[+-]\d\d:\d\d\)')
+		Check 'ls table has no colour when piped' (-not (Has $out "$([char]27)\["))
+		$env:CSW_TTL = '99999'
+		$out = C ls --utc
+		Check 'ls --utc shows reset date and time in UTC' (Has $out 'x .*Jan 01 00:00 \(.*Jan 05 00:00 \(')
+		Check 'ls --utc footer says UTC' (Has $out '^times in UTC')
+		Check 'cached reading is reused (one refresh in total)' ([int](Get-Content "$fakeDir\refreshes") -eq 1)
+		$env:CSW_TTL = $null
+		$cj = Get-Content "$R\x\.credentials.json" -Raw
+		Check 'refresh saved the new access token' ($cj -match 'SECRET-fresh')
+		Check 'refresh saved the rotated refresh token' ($cj -match 'REFRESH-rotated')
+		Check 'refresh kept other fields and dates as text' (($cj -match '"subscriptionType"') -and ($cj -match '2099-01-01T00:00:00Z'))
+		Check 'no lock left behind' (-not (Test-Path "$R\x\.oauth_refresh.lock") -and -not (Test-Path "$R\x.lock"))
+		Check 'no temp files left' (@(Get-ChildItem $W\data, $W\cache -Recurse -Force -Filter '.refresh.*').Count -eq 0)
+		$cache = Get-Content "$W\cache\claude-accounts\y.json" -Raw
+		Check 'cache holds the raw reply' ($cache -match '"utilization":92')
+
+		# usage endpoint failure, stale lock
+		Creds "$R\w" 'SECRET-fail' 'REFRESH-w' 3600
+		$env:CSW_TTL = '0'
+		$out = C ls
+		Check 'ls says usage unavailable on an HTTP error' (Has $out 'w .*usage unavailable')
+		Creds "$R\x" 'SECRET-old2' 'REFRESH-x2' -100
+		$null = New-Item -ItemType Directory "$R\x\.oauth_refresh.lock"
+		(Get-Item "$R\x\.oauth_refresh.lock").LastWriteTime = (Get-Date).AddMinutes(-5)
+		$env:CSW_TTL = '0'
+		$out = C ls
+		Check 'a stale lock is taken over and the login refreshed' ((Has $out 'x .*10%') -and ((Get-Content "$R\x\.credentials.json" -Raw) -match 'SECRET-fresh'))
+		$env:CSW_TTL = $null
+
+		# use, best, auto, run
+		$null = C use y
+		Check 'use switches the current account' ((Get-Content "$W\state\claude-accounts\current" -Raw).Trim() -eq 'y')
+		Check 'use of an unknown account fails' (Fails use nope)
+		$env:CSW_TTL = '99999'
+		$null = C best
+		Check 'best picks the account with the most 5-hour room' ((Get-Content "$W\state\claude-accounts\current" -Raw).Trim() -eq 'x')
+		$null = C use z
+		$out = C run --continue
+		Check 'run starts claude in the current account dir' (Has $out ('dir=' + [regex]::Escape("$R\z") + ' '))
+		Check 'run passes arguments through' (Has $out 'args=--continue')
+		$null = C auto 30
+		Check 'auto shows its threshold' ((C auto) -match '30%')
+		$out = C run
+		Check 'auto switches away from a busy account' ((Has $out 'switching to x') -and (Has $out ('dir=' + [regex]::Escape("$R\x") + ' ')))
+		Check 'auto rejects junk' (Fails auto abc)
+		$null = C auto off
+		Check 'auto off' ((C auto) -match 'off')
+		$env:CSW_TTL = $null
+
+		# claude function and shim
+		$f = C init pwsh
+		Check 'init pwsh prints a claude function' (Has $f '^function claude')
+		Check 'init cmd prints a doskey macro' ((C init cmd) -match 'doskey claude=')
+		$null = C use y
+		$o = & $exe.Source -NoProfile -Command "csw.cmd init pwsh | Out-String | Invoke-Expression; claude --fast" 2>&1 | Out-String
+		Check 'claude function fast path uses the current account' ((Has $o ('dir=' + [regex]::Escape("$R\y") + ' ')) -and (Has $o 'args=--fast'))
+		$null = C auto 99
+		$o = & $exe.Source -NoProfile -Command "csw.cmd init pwsh | Out-String | Invoke-Expression; claude --slow" 2>&1 | Out-String
+		Check 'claude function hands over to csw run when auto is on' (Has $o 'args=--slow')
+		$null = C auto off
+		$o = (cmd /c "csw.cmd version" 2>&1 | Out-String)
+		Check 'csw.cmd runs csw.ps1' ($o -match '^csw 0\.')
+		$null = cmd /c "csw.cmd nonsense" 2>&1
+		Check 'csw.cmd passes the exit code on' ($LASTEXITCODE -eq 1)
+		Check 'doctor is happy with a fake claude' ((C doctor) -match 'all good')
+
+		# relink, rm
+		[IO.Directory]::Delete("$R\y\projects", $false)
+		$null = C relink
+		Check 'relink restores a missing junction' ((Get-Item "$R\y\projects" -Force).LinkType -eq 'Junction')
+		[IO.Directory]::Delete("$R\y\skills", $false)
+		New-Item -ItemType Directory "$R\y\skills" | Out-Null
+		[IO.File]::WriteAllText("$R\y\skills\mine.txt", 'x')
+		$null = C relink
+		Check 'relink moves a real folder to .unshared' ((Get-Item "$R\y\skills" -Force).LinkType -eq 'Junction' -and @(Get-ChildItem "$R\y\.unshared" -Filter 'skills.*').Count -eq 1)
+		$null = 'nope' | & $exe.Source -NoProfile -ExecutionPolicy Bypass -File $Csw rm w 2>&1
+		Check 'rm with the wrong name cancels' (Test-Path "$R\w")
+		$null = 'w' | & $exe.Source -NoProfile -ExecutionPolicy Bypass -File $Csw rm w 2>&1
+		Check 'rm with the right name removes the account' (-not (Test-Path "$R\w") -and -not (Test-Path "$W\cache\claude-accounts\w.json"))
+		$null = 'y' | & $exe.Source -NoProfile -ExecutionPolicy Bypass -File $Csw rm y 2>&1
+		Check 'rm never follows links into the shared history' (-not (Test-Path "$R\y") -and (Get-Content "$W\shared\projects\canary.txt") -eq 'keep me' -and (Test-Path "$W\shared\settings.json"))
+
+		# installer: from a local folder, and from a fake release with checksums
+		$B = "$W\inst\bin"
+		$env:CSW_PROFILE = "$W\inst\profile.ps1"
+		$io = & $exe.Source -NoProfile -ExecutionPolicy Bypass -File $Inst -From $Repo -BinDir $B -AddProfile 2>&1 | Out-String
+		Check 'installer -From installs csw.ps1 and csw.cmd' ((Test-Path "$B\csw.ps1") -and (Test-Path "$B\csw.cmd") -and (Has $io 'installed csw 0\.'))
+		Check 'installer writes the claude function to the profile' ((Get-Content $env:CSW_PROFILE -Raw) -match 'function claude' -and (Get-Content $env:CSW_PROFILE -Raw) -match [regex]::Escape("$B\csw.cmd"))
+		& $exe.Source -NoProfile -ExecutionPolicy Bypass -File $Inst -From $Repo -BinDir $B -AddProfile 2>&1 | Out-Null
+		Check 'installer is idempotent on the profile' ((@(Select-String -Path $env:CSW_PROFILE -Pattern '# >>> csw >>>').Count) -eq 1)
+		$rel = "$fakeDir\rel"
+		New-Item -ItemType Directory -Force -Path $rel | Out-Null
+		Copy-Item "$Repo\csw.ps1", "$Repo\csw.cmd" $rel
+		$sums = foreach ($n in 'csw.ps1', 'csw.cmd') { "$((Get-FileHash "$rel\$n" -Algorithm SHA256).Hash.ToLower())  $n" }
+		[IO.File]::WriteAllText("$rel\csw-windows.sha256", ($sums -join "`n") + "`n")
+		$env:CSW_RELEASE_URL = "http://127.0.0.1:$port/rel"
+		$B2 = "$W\inst\bin2"
+		$io = & $exe.Source -NoProfile -ExecutionPolicy Bypass -File $Inst -BinDir $B2 2>&1 | Out-String
+		Check 'installer downloads and verifies a release' ((Test-Path "$B2\csw.ps1") -and (Has $io 'checksum OK for csw.ps1'))
+		[IO.File]::WriteAllText("$rel\csw.ps1", "# csw.ps1 tampered`n")
+		$B3 = "$W\inst\bin3"
+		$null = & $exe.Source -NoProfile -ExecutionPolicy Bypass -File $Inst -BinDir $B3 2>&1
+		Check 'installer refuses a checksum mismatch' (($LASTEXITCODE -ne 0) -and -not (Test-Path "$B3\csw.ps1"))
+		$env:CSW_RELEASE_URL = $null
+		$null = & $exe.Source -NoProfile -ExecutionPolicy Bypass -File $Inst -BinDir $B -Uninstall 2>&1
+		Check 'uninstall removes the files and the profile block' (-not (Test-Path "$B\csw.cmd") -and -not ((Get-Content $env:CSW_PROFILE -Raw) -match 'csw'))
+		$env:CSW_PROFILE = $null
+	}
+	$shv = (Select-String -Path (Join-Path $Repo 'csw') -Pattern '^CSW_VERSION=(.*)$').Matches[0].Groups[1].Value
+	$psv = (Select-String -Path $Csw -Pattern "^\`$CSW_VERSION = '(.*)'").Matches[0].Groups[1].Value
+	$script:Label = 'repo'
+	Check "csw ($shv) and csw.ps1 ($psv) have the same version" ($shv -eq $psv)
+} finally {
+	try { Invoke-WebRequest "http://127.0.0.1:$port/stop" -UseBasicParsing -TimeoutSec 5 | Out-Null } catch { }
+	$ps.Dispose(); $rs.Dispose()
+	$env:PATH = $OrigPath
+	if ($Work -like '*csw-test.*') { Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue }
+}
+Write-Host "$script:Pass passed, $script:Fail failed"
+if ($script:Fail -gt 0) { exit 1 }
