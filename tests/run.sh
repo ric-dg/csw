@@ -22,6 +22,9 @@ check() { # check DESCRIPTION COMMAND...
 }
 has_text() { printf '%s' "$1" | grep -q -- "$2"; }
 fails_text() { ! has_text "$@"; }
+# the installers never ask when CI is set (a CI runner has it): the tests decide that themselves (CSW_NO_PROMPT,
+# CSW_TEST_ANSWERS), as at a person's terminal
+unset CI
 ago() { # touch -t stamp for N seconds ago (GNU and BusyBox date -d @, BSD date -r)
 	set -- $(($(date +%s) - $1))
 	date -d "@$1" +%Y%m%d%H%M.%S 2>/dev/null || date -r "$1" +%Y%m%d%H%M.%S

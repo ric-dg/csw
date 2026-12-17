@@ -103,6 +103,7 @@ try {
 		$env:CSW_FAKE_ARGS = "$W\fake-args.txt"
 		$env:CSW_REG_ROOT = "HKCU:\Software\csw-test-$PID" # installer PATH/AutoRun edits go to this scratch key, never the real ones
 		$env:CSW_NO_PROMPT = '1' # the installer never waits for an answer, even when the suite runs in a terminal
+		$savedCI = $env:CI; $env:CI = $null # a CI runner sets CI (installers then never ask): the tests decide that themselves
 		$env:CSW_LOCAL = '0' # a real local-llm on PATH must not add its line; the local-line checks turn it on
 		[IO.File]::WriteAllText("$W\shared\settings.json", '{"theme":"dark"}')
 		[IO.File]::WriteAllText("$W\shared\projects\canary.txt", 'keep me')
@@ -413,6 +414,7 @@ try {
 	if ($env:CSW_REG_ROOT -like 'HKCU:\Software\csw-test-*') { Remove-Item -LiteralPath $env:CSW_REG_ROOT -Recurse -Force -ErrorAction SilentlyContinue }
 	$env:CSW_REG_ROOT = $null
 	$env:CSW_NO_PROMPT = $null
+	$env:CI = $savedCI
 	if ($Work -like '*csw-test.*') { Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue }
 }
 Write-Host "$script:Pass passed, $script:Fail failed"
