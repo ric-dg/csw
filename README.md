@@ -107,6 +107,7 @@ csw init fish | source       # in ~/.config/fish/config.fish
 | `csw run [ARGS]` | Start Claude Code with the current account (all ARGS pass through) |
 | `csw auto [PCT\|off]` | When Claude starts on an account at ≥ PCT % 5-hour use, switch to the best one first |
 | `csw add NAME` / `csw login NAME` | Add an account / sign in again |
+| `csw add NAME --local [URLS]` | Add a local-model account: Claude Code on [Ollama](https://ollama.com) through `local-llm code` (from [claude-best-practices](https://github.com/ric-dg/claude-best-practices)), same shared history, no login, no limits. URLS (comma-separated) pin it to those Ollama servers |
 | `csw rm NAME` | Forget an account (asks you to retype the name) |
 | `csw relink` | Re-apply the shared-history links |
 | `csw init sh\|fish` | Print the fast `claude` function for your shell |
@@ -115,6 +116,19 @@ csw init fish | source       # in ~/.config/fish/config.fish
 
 Hit a limit mid-conversation? Exit, run `csw best` (or let `csw auto` do it), then
 `claude --continue`: the next account picks up the same conversation.
+
+Out of every account's limits, or offline? A local account keeps you going on your own GPU, in the same history:
+
+```sh
+csw add local --local                              # whichever Ollama local-llm finds first
+csw add local-mac --local http://127.0.0.1:11434   # or pinned: this machine's own Ollama...
+csw add local-pc --local http://127.0.0.1:11435    # ...and a stronger machine's, through an SSH tunnel
+csw use local-pc && claude --continue
+```
+
+`csw ls` shows the model that answers instead of usage (`coder @ 127.0.0.1:11435 · no usage limits`);
+`csw best` and `csw auto` never switch to a local account. A local model is weaker than Claude: use it for
+well-defined work and keep the judgment calls for a Claude account.
 
 ## How it works
 

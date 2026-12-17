@@ -95,7 +95,13 @@ run_suite() { # run_suite SHELL CLIENT: runs in a subshell; prints its own count
 	check "picker: local starts claude-local" [ -s "$FAKE_STATE/local-started" ]
 	check "picker: local keeps the current account" [ "$(cat "$W/state/claude-accounts/current")" = "$before" ]
 	# a local account: shared history like any account, Claude Code on the local model, no login, never "best"
-	printf '#!/bin/sh\ncase ${1-} in code) echo "${LOCAL_LLM_CONFIG_DIR-}" >"$FAKE_STATE/local-started" ;; *) echo "coder @ http://127.0.0.1:11434" ;; esac\n' >"$W/bin/local-llm"
+	cat >"$W/bin/local-llm" <<'EOF'
+#!/bin/sh
+case ${1-} in
+code) echo "${LOCAL_LLM_CONFIG_DIR-}" >"$FAKE_STATE/local-started"; echo "${LOCAL_LLM_HOSTS-}" >"$FAKE_STATE/local-hosts" ;;
+*) h=${LOCAL_LLM_HOSTS:-http://127.0.0.1:11434}; echo "coder @ ${h%%,*}" ;;
+esac
+EOF
 	c add loc --local >/dev/null
 	check "add --local: shared links and the marker, no login" \
 		sh -c '[ -L "$0/loc/projects" ] && [ -e "$0/loc/.csw-local" ] && [ ! -e "$0/loc/.credentials.json" ]' "$R"
@@ -109,6 +115,15 @@ run_suite() { # run_suite SHELL CLIENT: runs in a subshell; prints its own count
 	c run >/dev/null 2>&1
 	check "run on a local account: local-llm code in that account's folder" grep -qx "$R/loc" "$FAKE_STATE/local-started"
 	check "init sh: the fast path hands a local account to csw run" has_text "$(c init sh)" 'csw-local'
+	# pinned URLs: local-pc on a tunnel, local-mac on this machine's own Ollama
+	c add lpc --local http://127.0.0.1:11435 >/dev/null
+	check "add --local URLS: the marker holds the URLs" grep -qx 'http://127.0.0.1:11435' "$R/lpc/.csw-local"
+	check "ls: a pinned local account asks its own URLs" has_text "$(CSW_TTL=0 c ls 2>/dev/null)" '^  lpc .*coder @ 127.0.0.1:11435 · no usage limits'
+	c use lpc >/dev/null
+	c run >/dev/null 2>&1
+	check "run on a pinned local account sets LOCAL_LLM_HOSTS" grep -qx 'http://127.0.0.1:11435' "$FAKE_STATE/local-hosts"
+	check "add --local rejects odd URLs" fails add bad --local 'http://x;rm'
+	echo lpc | c rm lpc >/dev/null
 	c use "$before" >/dev/null
 	echo loc | c rm loc >/dev/null
 	printf '#!/bin/sh\nexit 3\n' >"$W/bin/local-llm"

@@ -12,8 +12,9 @@
 #   csw run [ARGS]      start Claude with the current account (the `claude` function does this)
 #   csw auto [PCT|off]  on start, switch away when the current account's 5h use >= PCT
 #   csw add NAME        add an account (shares the ~/.claude history), then sign in
-#   csw add NAME --local  a local-model account: Claude Code on Ollama (local-llm code),
-#                       same shared history, no login, no usage limits
+#   csw add NAME --local [URLS]  a local-model account: Claude Code on Ollama (local-llm code),
+#                       same shared history, no login, no usage limits; URLS (comma-separated)
+#                       pins it to those Ollama servers, e.g. a tunnel's http://127.0.0.1:11435
 #   csw login NAME      sign in again
 #   csw rm NAME         forget an account (asks you to retype the name)
 #   csw relink          re-apply the shared links
@@ -51,7 +52,7 @@ $CLIENT_ID = '9d1c250a-e61b-44d9-88ed-5944d1962f5e' # Claude Code's public OAuth
 $BETA = 'oauth-2025-04-20'
 $SHARE_DIRS = 'projects file-history session-env todos plans skills agents commands output-styles plugins paste-cache'.Split(' ')
 $SHARE_FILES = 'history.jsonl settings.json CLAUDE.md'.Split(' ')
-$LOCAL_MARK = '.csw-local' # in an account folder: a local-model account (csw add NAME --local)
+$LOCAL_MARK = '.csw-local' # in an account folder: a local-model account (csw add NAME --local); line 1 = its URLs or empty
 $UTC = $false
 $Utf8 = New-Object System.Text.UTF8Encoding($false)
 $Esc = [char]27
@@ -320,7 +321,7 @@ function Update-Readings([switch]$force) {
 		$out = Join-Path $CACHE "$a.json"
 		if (-not $force -and $TTL -gt 0 -and (Test-Path -LiteralPath $out) -and (Get-Item -LiteralPath $out).Length -gt 0 -and
 			((Get-Date) - (Get-Item -LiteralPath $out).LastWriteTime).TotalSeconds -lt $TTL) { continue }
-		if (Test-LocalAccount $a) { Write-LocalJson $out; continue }
+		if (Test-LocalAccount $a) { Write-LocalJson $out $a; continue }
 		$c = Join-Path (Join-Path $ROOT $a) '.credentials.json'
 		if (-not (Test-Path -LiteralPath $c) -or (Get-Item -LiteralPath $c).Length -eq 0) { Write-Err $out "not logged in (csw login $a)"; continue }
 		$st = Get-LoginState $c
@@ -462,15 +463,18 @@ function Get-TzNote {
 # Started before the readings are fetched and read after the table; CSW_LOCAL=0 hides it. cmd /d: no AutoRun.
 function Get-LocalCmd { (Get-Command local-llm.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source }
 function Test-LocalAccount($a) { Test-Path -LiteralPath (Join-Path (Join-Path $ROOT $a) $LOCAL_MARK) }
+function Get-LocalHosts($a) { Read-Line1 (Join-Path (Join-Path $ROOT $a) $LOCAL_MARK) } # its pinned URLs, or ''
 
 # a local account's "reading": which model answers (one line, cached like a usage reading)
-function Write-LocalJson($out) {
+function Write-LocalJson($out, $a) {
 	$c = Get-LocalCmd
-	$p = if ($c) { New-LocalStatus $c } else { $null }
+	$h = Get-LocalHosts $a
+	$p = if ($c) { New-LocalStatus $c $h } else { $null }
 	$s = if ($p) { $o = $p.StandardOutput.ReadToEnd().Trim(); $p.WaitForExit(); $o } else { '' }
 	$dot = [string][char]0x00B7
 	$s = if ($s -match '^(\S+) @ (?:\w+://)?(\S+)$') { '{0} @ {1} {2} no usage limits' -f $Matches[1], $Matches[2], $dot }
-		elseif ($c) { 'no local model reachable (Ollama not running?)' } else { 'local-llm not installed' }
+		elseif (-not $c) { 'local-llm not installed' } elseif ($h) { "not reachable at $h (Ollama off or tunnel paused?)" }
+		else { 'no local model reachable (Ollama not running?)' }
 	Write-Text $out ((@{ local = $s } | ConvertTo-Json -Compress) + "`n")
 }
 
@@ -485,8 +489,9 @@ function Start-LocalStatus {
 
 # `local-llm.cmd status --code` as a process with its output redirected (an argument string of our own: calling
 # cmd.exe through PowerShell 5.1's native-argument passing mangles the nested quotes)
-function New-LocalStatus($cmdPath) {
+function New-LocalStatus($cmdPath, $hosts) {
 	$psi = New-Object Diagnostics.ProcessStartInfo $env:ComSpec, ('/d /c ""{0}" status --code 2>nul"' -f $cmdPath)
+	if ($hosts) { $psi.EnvironmentVariables['LOCAL_LLM_HOSTS'] = $hosts }
 	$psi.UseShellExecute = $false
 	$psi.RedirectStandardOutput = $true
 	$psi.CreateNoWindow = $true
@@ -560,6 +565,8 @@ function Cmd-Run($arguments) {
 		$l = Get-Command local-llm.ps1 -CommandType ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1
 		if (-not $l) { $l = Get-Command local-llm.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 }
 		if (-not $l) { Die "'$cur' is a local account and needs local-llm (the claude-best-practices kit)" }
+		$h = Get-LocalHosts $cur
+		if ($h) { $env:LOCAL_LLM_HOSTS = $h }
 		$env:LOCAL_LLM_CONFIG_DIR = Join-Path $ROOT $cur
 		& $l.Source code @arguments
 		exit $LASTEXITCODE
@@ -764,11 +771,13 @@ function Main($argv) {
 			$null = Get-Claude
 			if (Test-Path -LiteralPath (Join-Path $ROOT $n)) { Die "account '$n' exists (csw login $n to sign in again)" }
 			$opt = if ($rest.Count -gt 1) { [string]$rest[1] } else { '' }
-			if ($opt -and $opt -ne '--local') { Die 'usage: csw add NAME [--local]' }
+			if ($opt -and $opt -ne '--local') { Die 'usage: csw add NAME [--local [URLS]]' }
+			$urls = if ($rest.Count -gt 2) { [string]$rest[2] } else { '' }
+			if ($urls -and ($opt -ne '--local' -or $urls -notmatch '^[A-Za-z0-9:/._,-]+$')) { Die 'URLS: comma-separated, e.g. http://127.0.0.1:11435' }
 			Link-Account $n
 			if (-not (Test-Path -LiteralPath (Join-Path $STATE 'current') -PathType Leaf) -or (Get-Item -LiteralPath (Join-Path $STATE 'current')).Length -eq 0) { Set-Current $n }
 			if ($opt -eq '--local') {
-				Write-Text (Join-Path (Join-Path $ROOT $n) $LOCAL_MARK) ''
+				Write-Text (Join-Path (Join-Path $ROOT $n) $LOCAL_MARK) $(if ($urls) { "$urls`n" } else { '' })
 				"csw: local account '$n' created: Claude Code on the local model (local-llm code), shared history"
 				if (-not (Get-LocalCmd)) { Warn 'local-llm is not installed yet (the claude-best-practices kit)' }
 				return

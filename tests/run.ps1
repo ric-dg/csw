@@ -195,6 +195,19 @@ try {
 		$null = C run
 		Check "run on a local account: local-llm code in that account's folder" ((Test-Path "$W\local-started.txt") -and (Get-Content "$W\local-started.txt" -Raw) -eq "$R\loc")
 		Check 'init pwsh: the fast path hands a local account to csw run' (Has (C init pwsh) 'csw-local')
+		# pinned URLs: a tunnel's port, passed to local-llm as LOCAL_LLM_HOSTS
+		[IO.File]::WriteAllText("$W\bin\local-llm.cmd", "@echo off`r`nif defined LOCAL_LLM_HOSTS (for /f `"tokens=1 delims=,`" %%h in (`"%LOCAL_LLM_HOSTS%`") do echo coder @ %%h) else (echo coder @ http://127.0.0.1:11434)`r`n")
+		[IO.File]::WriteAllText("$W\bin\local-llm.ps1", "if (`$args[0] -eq 'code') { [IO.File]::WriteAllText('$W\local-hosts.txt', [string]`$env:LOCAL_LLM_HOSTS); exit 0 }`r`n")
+		$null = C add lpc --local http://127.0.0.1:11435
+		Check 'add --local URLS: the marker holds the URLs' ((Get-Content "$R\lpc\.csw-local" -TotalCount 1) -eq 'http://127.0.0.1:11435')
+		$env:CSW_TTL = '0'
+		Check 'ls: a pinned local account asks its own URLs' (Has (C ls) '^  lpc .*coder @ 127\.0\.0\.1:11435 . no usage limits')
+		$env:CSW_TTL = $null
+		$null = C use lpc
+		$null = C run
+		Check 'run on a pinned local account sets LOCAL_LLM_HOSTS' ((Get-Content "$W\local-hosts.txt" -Raw) -eq 'http://127.0.0.1:11435')
+		Check 'add --local rejects odd URLs' (Fails add bad --local 'http://x;rm')
+		$null = 'lpc' | & $exe.Source -NoProfile -ExecutionPolicy Bypass -File $Csw rm lpc 2>&1
 		$null = C use $before
 		$null = 'loc' | & $exe.Source -NoProfile -ExecutionPolicy Bypass -File $Csw rm loc 2>&1
 		Remove-Item -LiteralPath "$W\bin\local-llm.ps1"
