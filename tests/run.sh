@@ -5,6 +5,7 @@
 #
 #   tests/run.sh            all shells x all clients
 #   SHELLS=dash tests/run.sh
+# shellcheck disable=SC2016 # sh -c snippets and generated fake scripts: their $ expand later, in that shell, on purpose
 set -u
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -21,6 +22,13 @@ check() { # check DESCRIPTION COMMAND...
 }
 has_text() { printf '%s' "$1" | grep -q -- "$2"; }
 fails_text() { ! has_text "$@"; }
+# the installers never ask when CI is set (a CI runner has it): the tests decide that themselves (CSW_NO_PROMPT,
+# CSW_TEST_ANSWERS), as at a person's terminal
+unset CI
+ago() { # touch -t stamp for N seconds ago (GNU and BusyBox date -d @, BSD date -r)
+	set -- $(($(date +%s) - $1))
+	date -d "@$1" +%Y%m%d%H%M.%S 2>/dev/null || date -r "$1" +%Y%m%d%H%M.%S
+}
 
 # a bin dir with real tools, minus any HTTP client (each run adds exactly one fake)
 BASE=$(mktemp -d)
@@ -60,6 +68,8 @@ run_suite() { # run_suite SHELL CLIENT: runs in a subshell; prints its own count
 	# shellcheck disable=SC2329
 	rm_right() { echo w | c rm w >/dev/null; [ ! -d "$R/w" ]; }
 
+	check "ls with no accounts says how to add one" has_text "$(c ls 2>/dev/null)" 'no accounts yet: csw add NAME'
+
 	# add: folders, privacy, shared links, first account becomes current
 	for a in x y z w; do c add "$a" >/dev/null; done
 	check "add creates private dirs" [ "$(stat -c %a "$R/x")" = 700 ]
@@ -79,6 +89,56 @@ run_suite() { # run_suite SHELL CLIENT: runs in a subshell; prints its own count
 	check "ls shows z's Fable weekly limit" has_text "$out" 'z .*Fable 7%'
 	check "ls shows - for an account without per-model limits" has_text "$out" 'y .*33%.* - '
 	check "ls footer names the time zone with its UTC offset" has_text "$out" 'times in .*(UTC[+-][0-9][0-9]:[0-9][0-9])'
+	check "no local line without local-llm" fails_text "$out" '^  local '
+	# claude-local line: a stand-in local-llm answers like `local-llm status --code`
+	printf '#!/bin/sh\necho "coder @ http://127.0.0.1:11434"\n' >"$W/bin/local-llm"
+	chmod +x "$W/bin/local-llm"
+	check "ls ends with the local model line when local-llm is installed" has_text "$(c ls 2>/dev/null)" \
+		'^  local      coder @ 127.0.0.1:11434 · no usage limits · claude-local$'
+	check "CSW_LOCAL=0 hides the local line" fails_text "$(CSW_LOCAL=0 c ls 2>/dev/null)" '^  local '
+	# the picker (plain menu: no terminal, no fzf here): typing local starts claude-local, the account stays
+	printf '#!/bin/sh\ncase ${1-} in code) echo started >"$FAKE_STATE/local-started" ;; *) echo "coder @ http://127.0.0.1:11434" ;; esac\n' >"$W/bin/local-llm"
+	before=$(cat "$W/state/claude-accounts/current")
+	echo local | c >/dev/null 2>&1
+	check "picker: local starts claude-local" [ -s "$FAKE_STATE/local-started" ]
+	check "picker: local keeps the current account" [ "$(cat "$W/state/claude-accounts/current")" = "$before" ]
+	# a local account: shared history like any account, Claude Code on the local model, no login, never "best"
+	cat >"$W/bin/local-llm" <<'EOF'
+#!/bin/sh
+case ${1-} in
+code) echo "${LOCAL_LLM_CONFIG_DIR-}" >"$FAKE_STATE/local-started"; echo "${LOCAL_LLM_HOSTS-}" >"$FAKE_STATE/local-hosts" ;;
+*) h=${LOCAL_LLM_HOSTS:-http://127.0.0.1:11434}; echo "coder @ ${h%%,*}" ;;
+esac
+EOF
+	c add loc --local >/dev/null
+	check "add --local: shared links and the marker, no login" \
+		sh -c '[ -L "$0/loc/projects" ] && [ -e "$0/loc/.csw-local" ] && [ ! -e "$0/loc/.credentials.json" ]' "$R"
+	out=$(c ls 2>/dev/null)
+	check "ls: the local account's row names the model" has_text "$out" '^  loc .*coder @ 127.0.0.1:11434 · no usage limits'
+	check "ls: no separate local line once a local account exists" fails_text "$out" '^  local '
+	check "login refuses a local account" fails login loc
+	check "best never picks the local account" fails_text "$(c best 2>&1)" 'now using loc'
+	c use loc >/dev/null
+	rm -f "$FAKE_STATE/local-started"
+	c run >/dev/null 2>&1
+	check "run on a local account: local-llm code in that account's folder" grep -qx "$R/loc" "$FAKE_STATE/local-started"
+	check "init sh: the fast path hands a local account to csw run" has_text "$(c init sh)" 'csw-local'
+	# pinned URLs: local-pc on a tunnel, local-mac on this machine's own Ollama
+	c add lpc --local http://127.0.0.1:11435 >/dev/null
+	check "add --local URLS: the marker holds the URLs" grep -qx 'http://127.0.0.1:11435' "$R/lpc/.csw-local"
+	check "ls: a pinned local account asks its own URLs" has_text "$(CSW_TTL=0 c ls 2>/dev/null)" '^  lpc .*coder @ 127.0.0.1:11435 · no usage limits'
+	c use lpc >/dev/null
+	c run >/dev/null 2>&1
+	check "run on a pinned local account sets LOCAL_LLM_HOSTS" grep -qx 'http://127.0.0.1:11435' "$FAKE_STATE/local-hosts"
+	check "add --local rejects odd URLs" fails add bad --local 'http://x;rm'
+	echo lpc | c rm lpc >/dev/null
+	c use "$before" >/dev/null
+	echo loc | c rm loc >/dev/null
+	printf '#!/bin/sh\nexit 3\n' >"$W/bin/local-llm"
+	check "ls says when no local model answers" has_text "$(c ls 2>/dev/null)" '^  local      no local model reachable'
+	rm -f "$W/bin/local-llm"
+	check "a shell on Windows says local time, not made-up initials" has_text "$(OS=Windows_NT c ls 2>/dev/null)" \
+		'times in local time (UTC'
 	out=$(CSW_TTL=99999 c ls --utc 2>/dev/null)
 	check "ls --utc shows the reset date and time in UTC" has_text "$out" 'x .*Jan 01 00:00 (.*Jan 05 00:00 ('
 	check "ls --utc footer says UTC" has_text "$out" '^times in UTC'
@@ -153,7 +213,7 @@ run_suite() { # run_suite SHELL CLIENT: runs in a subshell; prints its own count
 		# stale lock from a crashed holder (2 minutes old) is taken over
 		creds "$R/z" SECRET-mid REFRESH-z -100
 		mkdir "$R/z/.oauth_refresh.lock"
-		touch -d '-2 min' "$R/z/.oauth_refresh.lock"
+		touch -t "$(ago 120)" "$R/z/.oauth_refresh.lock" # -t, not -d '-2 min': BusyBox touch has no relative dates
 		CSW_TTL=0 c ls >/dev/null
 		check "stale lock taken over and login refreshed" grep -q SECRET-fresh "$R/z/.credentials.json"
 
@@ -198,7 +258,9 @@ FAKE
 	chmod +x "$W/bin/curl"
 	mkdir -p "$W/tmp"
 	export TMPDIR="$W/tmp" HOME="$W/home" PATH="$W/bin:$BASE" RELEASE="$W/release" CSW_REPO=test/csw \
-		XDG_DATA_HOME="$W/home/data" XDG_STATE_HOME="$W/home/state" XDG_CACHE_HOME="$W/home/cache"
+		XDG_DATA_HOME="$W/home/data" XDG_STATE_HOME="$W/home/state" XDG_CACHE_HOME="$W/home/cache" \
+		XDG_CONFIG_HOME="$W/home/.config" CSW_NO_PROMPT=1 # never waits for an answer, even run from a terminal
+	unset ZDOTDIR
 	B=$W/home/.local/bin
 	i() { sh "$HERE/../install.sh" "$@"; }
 
@@ -223,6 +285,27 @@ FAKE
 	# shellcheck disable=SC2016
 	# shellcheck disable=SC2016
 	check "installer: unknown option fails" sh -c '! sh "$0" --bogus' "$HERE/../install.sh"
+	# questions (answers scripted): Enter = PATH yes, Enter = function yes; into ~/.bashrc for SHELL=bash
+	unset CSW_NO_PROMPT
+	printf '# mine\n' >"$HOME/.bashrc"
+	out=$(SHELL=/bin/bash CSW_TEST_ANSWERS=.,. i --from "$CSW" 2>&1)
+	check "installer: asks about PATH and the function" has_text "$out" 'PATH in .*bashrc.*\[Y/n\]'
+	check "installer: rc block has PATH and the claude function" sh -c 'grep -q "PATH=$1:" "$0" && grep -q "^claude()" "$0" && grep -q "^# mine" "$0"' "$HOME/.bashrc" "$B"
+	check "installer: rc block works in a new shell" sh -c '. "$0"; command -v csw && type claude' "$HOME/.bashrc"
+	out=$(SHELL=/bin/bash CSW_TEST_ANSWERS=n i --from "$CSW" 2>&1)
+	check "installer: rerun keeps the PATH line it added" sh -c 'grep -q "PATH=$1:" "$0" && [ "$(grep -c ">>> csw >>>" "$0")" = 1 ]' "$HOME/.bashrc" "$B"
+	check "installer: answering n leaves the function out" sh -c '! grep -q "^claude()" "$0"' "$HOME/.bashrc"
+	i --uninstall >/dev/null
+	check "installer: uninstall removes the rc block, keeps the rest" sh -c '! grep -q "csw" "$0" && grep -q "^# mine" "$0"' "$HOME/.bashrc"
+	# a config that already sets up csw (dotfiles) is not asked about; a linked rc is never edited
+	mkdir -p "$HOME/.config/fish/conf.d" "$W/dotfiles"
+	echo 'csw init fish | source' >"$HOME/.config/fish/conf.d/mine.fish"
+	echo '# dotfiles' >"$W/dotfiles/zshrc" && ln -sf "$W/dotfiles/zshrc" "$HOME/.zshrc"
+	out=$(SHELL=/bin/zsh CSW_TEST_ANSWERS=y i --from "$CSW" 2>&1)
+	check "installer: does not ask about the function when the config sets up csw" sh -c '! printf "%s" "$0" | grep -q "claude. function"' "$out"
+	check "installer: never edits a linked rc file, prints the lines" sh -c '[ "$(cat "$1")" = "# dotfiles" ] && printf "%s" "$0" | grep -q "is a link"' "$out" "$W/dotfiles/zshrc"
+	i --uninstall >/dev/null
+	export CSW_NO_PROMPT=1
 	rm -rf "$W"
 	echo "COUNTS $PASS $FAIL"
 }

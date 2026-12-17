@@ -12,6 +12,17 @@ tests/run.sh          # needs dash and bash; busybox and fish are used if presen
 
 Both must pass; CI runs the same commands, plus BusyBox ash.
 
+The Windows port (`csw.ps1`, `csw.cmd`, `install.ps1`) is tested on Windows:
+
+```powershell
+pwsh -NoProfile -File tests\run.ps1     # pwsh 7 and Windows PowerShell 5.1
+```
+
+It behaves like `csw`: when you change a command, a message or the data layout in one,
+change the other, and keep `CSW_VERSION` identical (the tests check it). Keep `csw.ps1`
+ASCII-only and compatible with Windows PowerShell 5.1, never put a token on a command
+line, and never follow a junction when deleting (`Remove-Account`).
+
 ## Code conventions
 
 - POSIX `sh` plus `local`, which every supported shell has. No bashisms: CI runs dash
