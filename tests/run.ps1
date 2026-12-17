@@ -208,6 +208,13 @@ try {
 		$null = C run
 		Check 'run on a pinned local account sets LOCAL_LLM_HOSTS' ((Get-Content "$W\local-hosts.txt" -Raw) -eq 'http://127.0.0.1:11435')
 		Check 'add --local rejects odd URLs' (Fails add bad --local 'http://x;rm')
+		Check 'csw local shows the URLs' ((C local lpc).Trim() -eq 'http://127.0.0.1:11435')
+		$null = C local lpc http://127.0.0.1:11436
+		Check 'csw local changes them; ls asks the new ones at once (cached reading dropped)' (Has (C ls) '^. lpc .*coder @ 127\.0\.0\.1:11436')
+		$null = C local lpc --auto
+		Check "csw local --auto: the order local-llm picks" ((C local lpc) -match '^auto:')
+		Check 'csw local and add refuse anything but http(s)://host[:port]' ((Fails local lpc ftp://x) -and (Fails local lpc 'http://a:b') -and (Fails local lpc http://x/path) -and (Fails local lpc 'http://x,') -and (Fails add bad2 --local 'http://x y'))
+		Check 'csw local refuses an account that is not local' (Fails local x)
 		$null = 'lpc' | & $exe.Source -NoProfile -ExecutionPolicy Bypass -File $Csw rm lpc 2>&1
 		$null = C use $before
 		$null = 'loc' | & $exe.Source -NoProfile -ExecutionPolicy Bypass -File $Csw rm loc 2>&1
