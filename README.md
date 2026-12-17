@@ -108,6 +108,7 @@ csw init fish | source       # in ~/.config/fish/config.fish
 | `csw auto [PCT\|off]` | When Claude starts on an account at ≥ PCT % 5-hour use, switch to the best one first |
 | `csw add NAME` / `csw login NAME` | Add an account / sign in again |
 | `csw add NAME --local [URLS]` | Add a local-model account: Claude Code on [Ollama](https://ollama.com) through `local-llm code` (from [claude-best-practices](https://github.com/ric-dg/claude-best-practices)), same shared history, no login, no limits. URLS (comma-separated) pin it to those Ollama servers |
+| `csw local NAME [URLS\|--auto]` | Show or change a local account's Ollama servers (`--auto`: the order `local-llm` picks); `ls` shows the change at once |
 | `csw rm NAME` | Forget an account (asks you to retype the name) |
 | `csw relink` | Re-apply the shared-history links |
 | `csw init sh\|fish` | Print the fast `claude` function for your shell |
@@ -125,6 +126,10 @@ csw add local-mac --local http://127.0.0.1:11434   # or pinned: this machine's o
 csw add local-pc --local http://127.0.0.1:11435    # ...and a stronger machine's, through an SSH tunnel
 csw use local-pc && claude --continue
 ```
+
+Change one later with `csw local local-pc http://127.0.0.1:11436` (or `--auto`); each URL is `http(s)://host[:port]`.
+Another machine's Ollama is best reached through an SSH tunnel (`LocalForward 127.0.0.1:11436 127.0.0.1:11434`):
+Ollama has no authentication, so it should not listen on a network.
 
 `csw ls` shows the model that answers instead of usage (`coder @ 127.0.0.1:11435 · no usage limits`);
 `csw best` and `csw auto` never switch to a local account. A local model is weaker than Claude: use it for

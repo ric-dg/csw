@@ -15,6 +15,7 @@
 #   csw add NAME --local [URLS]  a local-model account: Claude Code on Ollama (local-llm code),
 #                       same shared history, no login, no usage limits; URLS (comma-separated)
 #                       pins it to those Ollama servers, e.g. a tunnel's http://127.0.0.1:11435
+#   csw local NAME [URLS|--auto]  show or change a local account's Ollama servers (--auto: local-llm's order)
 #   csw login NAME      sign in again
 #   csw rm NAME         forget an account (asks you to retype the name)
 #   csw relink          re-apply the shared links
@@ -463,6 +464,24 @@ function Get-TzNote {
 # Started before the readings are fetched and read after the table; CSW_LOCAL=0 hides it. cmd /d: no AutoRun.
 function Get-LocalCmd { (Get-Command local-llm.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source }
 function Test-LocalAccount($a) { Test-Path -LiteralPath (Join-Path (Join-Path $ROOT $a) $LOCAL_MARK) }
+# comma-separated http(s)://host[:port]: a local account's Ollama servers
+function Test-Urls($urls) {
+	if (-not $urls -or $urls -notmatch '^[A-Za-z0-9:/._,-]+$') { Die 'URLS: comma-separated http(s)://host[:port], e.g. http://127.0.0.1:11435' }
+	foreach ($u in $urls.Split(',')) {
+		if ($u -notmatch '^https?://[A-Za-z0-9._-]+(:\d+)?$') { Die "URLS: '$u' is not http(s)://host[:port]" }
+	}
+}
+
+# set a local account's URLs ('' = local-llm's own order): written whole (temp + replace, as the logins are), and its cached
+# reading dropped so the next ls asks the new servers instead of showing a reading up to TTL seconds old
+function Set-LocalHosts($a, $urls) {
+	$m = Join-Path (Join-Path $ROOT $a) $LOCAL_MARK
+	$tmp = "$m.tmp"
+	[IO.File]::WriteAllText($tmp, $(if ($urls) { "$urls`n" } else { '' }), $Utf8)
+	if ([IO.File]::Exists($m)) { [IO.File]::Replace($tmp, $m, [NullString]::Value) } else { [IO.File]::Move($tmp, $m) }
+	Remove-Item -LiteralPath (Join-Path $CACHE "$a.json") -Force -ErrorAction SilentlyContinue
+}
+
 function Get-LocalHosts($a) { Read-Line1 (Join-Path (Join-Path $ROOT $a) $LOCAL_MARK) } # its pinned URLs, or ''
 
 # a local account's "reading": which model answers (one line, cached like a usage reading)
@@ -773,17 +792,27 @@ function Main($argv) {
 			$opt = if ($rest.Count -gt 1) { [string]$rest[1] } else { '' }
 			if ($opt -and $opt -ne '--local') { Die 'usage: csw add NAME [--local [URLS]]' }
 			$urls = if ($rest.Count -gt 2) { [string]$rest[2] } else { '' }
-			if ($urls -and ($opt -ne '--local' -or $urls -notmatch '^[A-Za-z0-9:/._,-]+$')) { Die 'URLS: comma-separated, e.g. http://127.0.0.1:11435' }
+			if ($urls -and $opt -ne '--local') { Die 'usage: csw add NAME [--local [URLS]]' }
+			if ($urls) { Test-Urls $urls }
 			Link-Account $n
 			if (-not (Test-Path -LiteralPath (Join-Path $STATE 'current') -PathType Leaf) -or (Get-Item -LiteralPath (Join-Path $STATE 'current')).Length -eq 0) { Set-Current $n }
 			if ($opt -eq '--local') {
-				Write-Text (Join-Path (Join-Path $ROOT $n) $LOCAL_MARK) $(if ($urls) { "$urls`n" } else { '' })
+				Set-LocalHosts $n $urls
 				"csw: local account '$n' created: Claude Code on the local model (local-llm code), shared history"
 				if (-not (Get-LocalCmd)) { Warn 'local-llm is not installed yet (the claude-best-practices kit)' }
 				return
 			}
 			"csw: account '$n' created; signing in..."
 			Invoke-Login $n
+		}
+		'local' {
+			$n = if ($rest.Count) { [string]$rest[0] } else { '' }
+			Test-Name $n
+			if (-not (Test-LocalAccount $n)) { Die "'$n' is not a local account (csw add $n --local [URLS])" }
+			$v = if ($rest.Count -gt 1) { [string]$rest[1] } else { '' }
+			if (-not $v) { $h = Get-LocalHosts $n; if ($h) { $h } else { 'auto: the order local-llm picks' } }
+			elseif ($v -eq '--auto') { Set-LocalHosts $n ''; "csw: $n uses local-llm's own order" }
+			else { Test-Urls $v; Set-LocalHosts $n $v; "csw: $n uses $v" }
 		}
 		'login' {
 			$n = if ($rest.Count) { [string]$rest[0] } else { '' }
