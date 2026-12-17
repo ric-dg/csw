@@ -139,6 +139,7 @@ sets_up_csw() { # does the shell config outside our block already set up csw (e.
 setup_block() { # setup_block BIN_DIR ADD_PATH ADD_FN: the text to write (sh or fish syntax)
 	if [ "$(shell_name)" = fish ]; then
 		echo "# csw installer: remove with install.sh --uninstall"
+		# shellcheck disable=SC2016 # fish code: $PATH is fish's, written literally
 		[ "$2" = 1 ] && printf 'contains %s $PATH; or set -gx PATH %s $PATH\n' "$1" "$1"
 		[ "$3" = 1 ] && "$1/csw" init fish
 	else
@@ -186,7 +187,7 @@ write_setup() { # write_setup BIN_DIR ADD_PATH ADD_FN
 remove_setup() {
 	local rc t
 	for rc in "${ZDOTDIR:-$HOME}/.zshrc" "$HOME/.bashrc" "$HOME/.profile"; do
-		[ -f "$rc" ] && grep -qxF "$M1" "$rc" || continue
+		if ! [ -f "$rc" ] || ! grep -qxF "$M1" "$rc"; then continue; fi
 		if [ -L "$rc" ]; then say "$rc is a link: remove its csw block ($M1 ... $M2) by hand"; continue; fi
 		t="$rc.csw.$$"
 		cp -p "$rc" "$t" && strip_block "$rc" >"$t" && mv "$t" "$rc" && say "removed the csw block from $rc"

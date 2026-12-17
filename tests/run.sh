@@ -5,6 +5,7 @@
 #
 #   tests/run.sh            all shells x all clients
 #   SHELLS=dash tests/run.sh
+# shellcheck disable=SC2016 # sh -c snippets and generated fake scripts: their $ expand later, in that shell, on purpose
 set -u
 
 HERE=$(cd "$(dirname "$0")" && pwd)

@@ -37,7 +37,10 @@ jobs:
         shell: pwsh
         run: |
           Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
-          Invoke-ScriptAnalyzer -Path csw.ps1, install.ps1, tests/run.ps1 -Severity Error -EnableExit
+          # -Path takes one path: one call per file, then fail on any finding
+          $r = 'csw.ps1', 'install.ps1', 'tests/run.ps1' | ForEach-Object { Invoke-ScriptAnalyzer -Path $_ -Severity Error }
+          $r | Format-Table -AutoSize | Out-String -Width 200
+          if ($r) { exit 1 }
       - name: Test (pwsh 7 and Windows PowerShell 5.1)
         shell: pwsh
         run: pwsh -NoProfile -File tests/run.ps1
