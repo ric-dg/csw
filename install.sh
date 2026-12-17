@@ -77,7 +77,7 @@ pkg_install_cmd() { # pkg_install_cmd PKG...: the full install command, or nothi
 }
 
 check_deps() { # what csw needs at run time: offer to install the missing packages, or say how
-	local pkgs='' c cmd
+	local pkgs='' cmd
 	has jq || pkgs="$pkgs jq"
 	has curl || has wget || pkgs="$pkgs curl"
 	has fzf || pkgs="$pkgs fzf" # optional: the interactive picker (csw with no arguments)
