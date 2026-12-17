@@ -13,6 +13,10 @@
 #   csw run [ARGS]      start Claude with the current account (alias claude='csw run')
 #   csw auto [PCT|off]  on start, switch away when the current account's 5h use >= PCT
 #   csw add NAME        add an account (shares the ~/.claude history), then sign in
+#   csw add NAME --local [URLS]  a local-model account: Claude Code on Ollama (local-llm code),
+#                       same shared history, no login, no usage limits; URLS (comma-separated)
+#                       pins it to those Ollama servers, e.g. local-mac on http://127.0.0.1:11434 and
+#                       local-pc on a tunnel's http://127.0.0.1:11435 (default: local-llm's own order)
 #   csw login NAME      sign in again
 #   csw rm NAME         forget an account (asks you to retype the name)
 #   csw relink          re-apply the shared links
@@ -48,6 +52,7 @@ CLIENT_ID=9d1c250a-e61b-44d9-88ed-5944d1962f5e # Claude Code's public OAuth clie
 BETA=oauth-2025-04-20
 SHARE_DIRS='projects file-history session-env todos plans skills agents commands output-styles plugins paste-cache'
 SHARE_FILES='history.jsonl settings.json CLAUDE.md'
+LOCAL_MARK=.csw-local # in an account folder: a local-model account (csw add NAME --local); line 1 = its URLs or empty
 
 # Performance note: every $(...) and external command costs a fork (~1 ms on a slow
 # CPU). Hot paths (csw run, ls, best) set global variables instead of echoing through
@@ -270,6 +275,7 @@ err_json() { printf '{"error":"%s"}\n' "$2" >"$1"; }
 
 fetch() { # fetch NAME: refresh the login if needed and store the usage reading
 	local a=$1 c=$ROOT/$1/.credentials.json out=$CACHE/$1.json st tok hf
+	if [ -e "$ROOT/$a/$LOCAL_MARK" ]; then local_json "$out" "$a"; return 0; fi
 	if ! [ -s "$c" ]; then err_json "$out" "not logged in (csw login $a)"; return 0; fi
 	st=$(login_state "$c") || st='ok '
 	if [ "${st%% *}" = expiring ]; then
@@ -351,20 +357,82 @@ rows() {
 		(input_filename | sub(".*/"; "") | sub("\\.json$"; "")) as $a
 		| ([if $a == $cur then "current" else empty end,
 		    if ($running | contains(" " + $a + " ")) then "running" else empty end] | join(", ")) as $note
-		| if .error then [$a, "-", "", "-", "", "-", .error] else
+		| if .local then [$a, "-", "", "-", "", "-", ([.local, $note] | map(select(. != "")) | join(", "))]
+		elif .error then [$a, "-", "", "-", "", "-", .error] else
 			[$a, pct(.five_hour), rst(.five_hour), pct(.seven_day), rst(.seven_day), scoped, $note] end
 		| @tsv' "$@"
 }
 
 # which clock the RESETS column uses; "PST" alone is ambiguous, so show the offset too
 tz_note() {
-	local z off
+	local z off name
 	if [ "${CSW_UTC-}" = 1 ]; then echo "times in UTC (csw ls without --utc: local time)"; return; fi
 	z=$(date '+%Z %z %H:%M')
 	off=${z#* }
 	off=${off%% *}
+	name=${z%% *}
+	# a shell on Windows (busybox-w32, Git Bash) makes %Z from the Windows zone name's initials ("MPST"),
+	# which looks like a real abbreviation but is not one
+	[ "${OS-}" != Windows_NT ] || name='local time'
 	printf 'times in %s (UTC%s:%s) · %s here = %s UTC · csw ls --utc for UTC\n' \
-		"${z%% *}" "${off%??}" "${off#???}" "${z##* }" "$(date -u +%H:%M)"
+		"$name" "${off%??}" "${off#???}" "${z##* }" "$(date -u +%H:%M)"
+}
+
+# claude-local = Claude Code on a local Ollama model (`local-llm code`, a separate tool from the
+# claude-best-practices kit): when local-llm is installed, ls ends with one line saying which model
+# answers. Asked while the readings are fetched (fetch_all's wait covers it); CSW_LOCAL=0 hides it.
+local_start() {
+	local a
+	LOCAL_OUT=
+	if [ "${CSW_LOCAL-1}" = 0 ] || ! command -v local-llm >/dev/null 2>&1; then return 0; fi
+	load_accounts
+	for a in $ACCOUNTS; do [ ! -e "$ROOT/$a/$LOCAL_MARK" ] || return 0; done # its own row says it
+	[ -d "$CACHE" ] || mkdir -p "$CACHE"
+	LOCAL_OUT=$CACHE/local-llm.txt
+	local-llm status --code >"$LOCAL_OUT" 2>/dev/null </dev/null &
+}
+
+local_line() {
+	local s host
+	[ -n "${LOCAL_OUT-}" ] || return 0
+	wait
+	s=$(cat "$LOCAL_OUT" 2>/dev/null) || s=
+	case $s in
+	*' @ '*)
+		host=${s#* @ }
+		printf '  %-10s %s @ %s · no usage limits · claude-local\n' local "${s%% @ *}" "${host#*://}"
+		;;
+	*) printf '  %-10s %s\n' local 'no local model reachable (Ollama not running?)' ;;
+	esac
+}
+
+# a local account's pinned URLs (line 1 of its marker; empty = local-llm's own order) in LOCAL_H
+local_hosts() {
+	LOCAL_H=
+	read -r LOCAL_H <"$ROOT/$1/$LOCAL_MARK" 2>/dev/null || true
+}
+
+# a local account's "reading": which model answers (one line, cached like a usage reading)
+local_json() { # local_json OUT NAME
+	local s host
+	local_hosts "$2"
+	if has local-llm; then
+		if [ -n "$LOCAL_H" ]; then s=$(LOCAL_LLM_HOSTS=$LOCAL_H local-llm status --code 2>/dev/null </dev/null) || s=''
+		else s=$(local-llm status --code 2>/dev/null </dev/null) || s=''; fi
+	else s=''; fi
+	case $s in
+	*' @ '*) host=${s#* @ }; s="${s%% @ *} @ ${host#*://} · no usage limits" ;;
+	'') if ! has local-llm; then s='local-llm not installed'
+		elif [ -n "$LOCAL_H" ]; then s="not reachable at $LOCAL_H (Ollama off or tunnel paused?)"
+		else s='no local model reachable (Ollama not running?)'; fi ;;
+	esac
+	jq -n --arg s "$s" '{local: $s}' >"$1"
+}
+
+# picking the local row starts claude-local (the current account stays); an account named "local" wins
+pick_local() {
+	[ "$1" = local ] && [ -n "${LOCAL_OUT-}" ] && [ ! -d "$ROOT/local" ] || return 0
+	exec local-llm code
 }
 
 table() { # table [color]
@@ -375,6 +443,7 @@ table() { # table [color]
 			printf "  %-10s %-15s %-20s  %-15s %-20s  ", "ACCOUNT", "5-HOUR", "RESETS", "7-DAY", "RESETS"
 			if (scoped) printf "%-14s", "MODEL 7-DAY"
 			printf "\n"
+			if (NR == 0) print "  (no accounts yet: csw add NAME)"
 			for (i = 1; i <= NR; i++) {
 				split(row[i], f, "\t")
 				mark = (f[7] ~ /current/) ? "*" : " "
@@ -431,6 +500,14 @@ cmd_run() {
 		fi
 	fi
 	[ -L "$ROOT/$CUR/projects" ] || link "$CUR"
+	if [ -e "$ROOT/$CUR/$LOCAL_MARK" ]; then # Claude Code on the local model, this account's (shared) folder
+		has local-llm || die "'$CUR' is a local account and needs local-llm (the claude-best-practices kit)"
+		local_hosts "$CUR"
+		[ -z "$LOCAL_H" ] || { LOCAL_LLM_HOSTS=$LOCAL_H; export LOCAL_LLM_HOSTS; }
+		LOCAL_LLM_CONFIG_DIR=$ROOT/$CUR
+		export LOCAL_LLM_CONFIG_DIR
+		exec local-llm code "$@"
+	fi
 	has claude || die "claude is not installed: https://docs.claude.com/en/docs/claude-code/setup"
 	CLAUDE_CONFIG_DIR=$ROOT/$CUR
 	export CLAUDE_CONFIG_DIR
@@ -442,12 +519,13 @@ cmd_pick() {
 	need_net
 	load_accounts
 	[ -n "$ACCOUNTS" ] || die "no accounts yet: csw add NAME"
+	local_start
 	fetch_all
 	if has fzf && [ -t 0 ] && [ -t 1 ]; then
 		me=$(self)
-		out=$(table color | fzf --ansi --header-lines=1 --no-sort --layout=reverse --height=60% \
+		out=$({ table color; local_line; } | fzf --ansi --header-lines=1 --no-sort --layout=reverse --height=60% \
 			--prompt='account> ' --info=hidden \
-			--header="enter: use · ctrl-o: use + start claude · ctrl-b: best · ctrl-r: refresh · esc: quit
+			--header="enter: use · ctrl-o: use + start claude · local: start claude-local · ctrl-b: best · ctrl-r: refresh · esc: quit
 $(tz_note)" \
 			--bind "ctrl-r:reload(CSW_TTL=0 '$me' ls --color)" \
 			--bind "ctrl-b:execute-silent('$me' best)+reload('$me' ls --color)" \
@@ -456,16 +534,19 @@ $(tz_note)" \
 *}
 		a=$(printf '%s\n' "$out" | sed -n '2{s/\x1b\[[0-9;]*m//g;p;}' | awk '{ print ($1 == "*") ? $2 : $1 }')
 		[ -n "$a" ] || return 0
+		pick_local "$a"
 		set_current "$a"
 		echo "csw: now using $a"
 		if [ "$key" = ctrl-o ]; then cmd_run; fi
 	else
 		has fzf || warn "tip: for an interactive picker: $(install_hint fzf)"
 		table
+		local_line
 		load_current
-		printf 'account to use (empty = keep %s): ' "$CUR"
+		printf 'account to use (empty = keep %s%s): ' "$CUR" "${LOCAL_OUT:+; local = claude-local}"
 		read -r a || return 0
 		[ -n "$a" ] || return 0
+		pick_local "$a"
 		[ -d "$ROOT/$a" ] || die "no account '$a'"
 		set_current "$a"
 		echo "csw: now using $a"
@@ -485,7 +566,7 @@ claude() {
 	_csw_r=${XDG_DATA_HOME:-$HOME/.local/share}/claude-accounts
 	_csw_a=
 	[ -e "$_csw_s/auto" ] || { [ -r "$_csw_s/current" ] && read -r _csw_a <"$_csw_s/current"; }
-	if [ -n "$_csw_a" ] && [ -L "$_csw_r/$_csw_a/projects" ]; then
+	if [ -n "$_csw_a" ] && [ -L "$_csw_r/$_csw_a/projects" ] && [ ! -e "$_csw_r/$_csw_a/.csw-local" ]; then
 		CLAUDE_CONFIG_DIR=$_csw_r/$_csw_a command claude "$@"
 	else
 		csw run "$@"
@@ -503,7 +584,7 @@ function claude --description 'Claude Code on the current csw account'
     if not test -e $s/auto; and test -r $s/current
         read a <$s/current # no -l: -l here would scope `a` to this if-block
     end
-    if test -n "$a"; and test -L $r/$a/projects
+    if test -n "$a"; and test -L $r/$a/projects; and not test -e $r/$a/.csw-local
         CLAUDE_CONFIG_DIR=$r/$a command claude $argv
     else
         csw run $argv
@@ -539,8 +620,8 @@ cmd_doctor() {
 	echo "accounts in $ROOT:"
 	[ -n "$ACCOUNTS" ] || echo "  (none: csw add NAME)"
 	for a in $ACCOUNTS; do
-		printf '  %-10s login:%-4s shared:%-4s%s\n' "$a" \
-			"$([ -s "$ROOT/$a/.credentials.json" ] && echo yes || echo NO)" \
+		printf '  %-10s login:%-5s shared:%-4s%s\n' "$a" \
+			"$(if [ -e "$ROOT/$a/$LOCAL_MARK" ]; then echo local; elif [ -s "$ROOT/$a/.credentials.json" ]; then echo yes; else echo NO; fi)" \
 			"$([ -L "$ROOT/$a/projects" ] && echo yes || echo NO)" \
 			"$([ "$a" = "$CUR" ] && echo '  (current)' || true)"
 	done
@@ -565,8 +646,10 @@ main() {
 	'') cmd_pick ;;
 	ls | list)
 		need_net
+		local_start
 		fetch_all
 		case " $* " in *' --color '*) table color ;; *) if [ -t 1 ]; then table color; else table; fi ;; esac
+		local_line
 		tz_note
 		;;
 	watch)
@@ -574,9 +657,11 @@ main() {
 		sec=$TTL
 		for b in "$@"; do case $b in '' | *[!0-9]*) ;; *) sec=$b ;; esac; done
 		while :; do
+			local_start
 			fetch_all
 			printf '\033[H\033[2J%s\n' "$(date '+%H:%M:%S')"
 			table color
+			local_line
 			tz_note
 			sleep "$sec"
 		done
@@ -612,8 +697,17 @@ main() {
 		valid_name "${2-}"
 		need claude
 		[ ! -e "$ROOT/$2" ] || die "account '$2' exists (csw login $2 to sign in again)"
+		case ${3-} in '' | --local) ;; *) die "usage: csw add NAME [--local [URLS]]" ;; esac
+		case ${4-} in *[!A-Za-z0-9:/._,-]*) die "URLS: comma-separated, e.g. http://127.0.0.1:11435" ;; esac
+		[ -z "${4-}" ] || [ "${3-}" = --local ] || die "usage: csw add NAME [--local [URLS]]"
 		link "$2"
 		[ -s "$STATE/current" ] || set_current "$2"
+		if [ "${3-}" = --local ]; then
+			printf '%s\n' "${4-}" >"$ROOT/$2/$LOCAL_MARK"
+			echo "csw: local account '$2' created: Claude Code on the local model (local-llm code), shared history"
+			has local-llm || warn "local-llm is not installed yet (the claude-best-practices kit)"
+			return 0
+		fi
 		echo "csw: account '$2' created; signing in..."
 		CLAUDE_CONFIG_DIR=$ROOT/$2 claude auth login
 		;;
@@ -621,6 +715,7 @@ main() {
 		valid_name "${2-}"
 		need claude
 		[ -d "$ROOT/$2" ] || die "no account '$2' (csw add $2)"
+		[ ! -e "$ROOT/$2/$LOCAL_MARK" ] || die "'$2' is a local account: no login"
 		CLAUDE_CONFIG_DIR=$ROOT/$2 claude auth login
 		;;
 	rm | remove)

@@ -12,7 +12,7 @@ $ csw ls
 times in PST (UTC+08:00) · 10:20 here = 02:20 UTC · csw ls --utc for UTC
 ```
 
-- **A single POSIX `sh` script.** Needs `jq` and `curl` or `wget` (optionally `fzf`);
+- **A single POSIX `sh` script** (plus a PowerShell port for Windows, see below). Needs `jq` and `curl` or `wget` (optionally `fzf`);
   no Python, no Node, no daemon. Runs on laptops and servers alike: dash, bash,
   BusyBox ash.
 - **Shared history, separate logins.** Every account can resume every conversation.
@@ -52,8 +52,42 @@ mksh), [Claude Code](https://docs.claude.com/en/docs/claude-code/setup), `jq` �
 and `curl` or `wget`. `fzf` is optional. Anything missing is reported with the install
 command for your system.
 
-## Use
+### Windows (PowerShell / cmd)
 
+Native Windows has its own port, `csw.ps1` (PowerShell 7, also Windows PowerShell 5.1)
+with a `csw.cmd` shim so it also works from cmd.exe. Same commands, same data layout
+(`%USERPROFILE%\.local\share\claude-accounts` etc.), no `jq`/`curl`/`sh` needed.
+
+```powershell
+irm https://raw.githubusercontent.com/ric-dg/csw/main/install.ps1 | iex
+```
+
+The installer puts `csw.ps1` and `csw.cmd` in `%USERPROFILE%\.local\bin` (no admin),
+verifies their SHA-256 against the release's `csw-windows.sha256`, then asks three
+questions (Enter takes the default): add the folder to your user PATH [Y/n], add the fast
+`claude` function to your PowerShell profile [Y/n] (not asked when the profile is a link,
+e.g. into a dotfiles repo: it prints the line to add instead), and make `claude` run csw
+in cmd.exe too [y/N] (a doskey macro in the cmd AutoRun value). Re-run it to update.
+
+For scripts, the switches replace the questions: `-AddToPath`, `-AddProfile`, `-CmdAlias`,
+`-NoPrompt` (none of them), plus `-Version X.Y.Z`, `-BinDir DIR`, `-Uninstall [-Purge]`:
+`& ([scriptblock]::Create((irm https://raw.githubusercontent.com/ric-dg/csw/main/install.ps1))) -AddToPath -NoPrompt`.
+From a clone: `pwsh -File install.ps1 -From .`. Then `csw add work`, `csw ls`, as below.
+
+- Shared history uses **directory junctions** (no admin, no Developer Mode). The
+  three shared files (`history.jsonl`, `settings.json`, `CLAUDE.md`) become symlinks if
+  Windows lets you create them (Developer Mode), otherwise hard links on the same drive.
+  A hard link breaks if a program replaces the file instead of writing into it; `csw
+  relink` (or the next `csw run`) re-shares it.
+- `csw init pwsh` prints the `claude` function (what `-AddProfile` installs); `csw init
+  cmd` prints the doskey macro.
+- Not ported: the file-permission check of `csw doctor` (your profile folder is already
+  private by its ACL), and `jq`'s version check (no `jq`).
+- Logins live in `~\.claude*\.credentials.json` on Windows like on Linux, so accounts
+  work the same. Account folders from another OS can't be shared over a network drive:
+  junctions are local.
+
+## Use
 ```sh
 csw add work          # create an account and sign in (repeat per account)
 csw add personal
@@ -73,6 +107,7 @@ csw init fish | source       # in ~/.config/fish/config.fish
 | `csw run [ARGS]` | Start Claude Code with the current account (all ARGS pass through) |
 | `csw auto [PCT\|off]` | When Claude starts on an account at ≥ PCT % 5-hour use, switch to the best one first |
 | `csw add NAME` / `csw login NAME` | Add an account / sign in again |
+| `csw add NAME --local [URLS]` | Add a local-model account: Claude Code on [Ollama](https://ollama.com) through `local-llm code` (from [claude-best-practices](https://github.com/ric-dg/claude-best-practices)), same shared history, no login, no limits. URLS (comma-separated) pin it to those Ollama servers |
 | `csw rm NAME` | Forget an account (asks you to retype the name) |
 | `csw relink` | Re-apply the shared-history links |
 | `csw init sh\|fish` | Print the fast `claude` function for your shell |
@@ -81,6 +116,19 @@ csw init fish | source       # in ~/.config/fish/config.fish
 
 Hit a limit mid-conversation? Exit, run `csw best` (or let `csw auto` do it), then
 `claude --continue`: the next account picks up the same conversation.
+
+Out of every account's limits, or offline? A local account keeps you going on your own GPU, in the same history:
+
+```sh
+csw add local --local                              # whichever Ollama local-llm finds first
+csw add local-mac --local http://127.0.0.1:11434   # or pinned: this machine's own Ollama...
+csw add local-pc --local http://127.0.0.1:11435    # ...and a stronger machine's, through an SSH tunnel
+csw use local-pc && claude --continue
+```
+
+`csw ls` shows the model that answers instead of usage (`coder @ 127.0.0.1:11435 · no usage limits`);
+`csw best` and `csw auto` never switch to a local account. A local model is weaker than Claude: use it for
+well-defined work and keep the judgment calls for a Claude account.
 
 ## How it works
 
@@ -121,6 +169,7 @@ Your conversations in `~/.claude` are never touched.
 ## Development
 
 ```sh
+pwsh -NoProfile -File tests\run.ps1   # Windows port: pwsh 7 and Windows PowerShell 5.1 (no Pester needed)
 tests/run.sh                 # every scenario x {dash, bash, busybox ash} x {curl, GNU wget, BusyBox wget}
 shellcheck csw install.sh tests/run.sh tests/fakes/*
 ```

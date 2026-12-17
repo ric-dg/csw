@@ -5,6 +5,14 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- Native Windows support: `csw.ps1` (PowerShell 7 and Windows PowerShell 5.1) with a
+  `csw.cmd` shim for cmd.exe, and `install.ps1` (SHA-256-verified release download,
+  optional profile function, PATH entry and cmd `claude` macro). Same commands and data
+  layout as the `sh` version; shared history uses directory junctions, so no admin
+  rights or Developer Mode are needed. `csw init pwsh|cmd` prints the `claude` function
+  or doskey macro. Tests: `tests/run.ps1`.
+- Releases now also carry `csw.ps1`, `csw.cmd`, `install.ps1` and `csw-windows.sha256`.
 ## [0.2.0] - 2026-11-13
 
 ### Added

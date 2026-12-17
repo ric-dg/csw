@@ -22,20 +22,27 @@ jobs:
         run: |
           v=$(sed -n 's/^CSW_VERSION=//p' csw)
           [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "csw says $v, tag is $GITHUB_REF_NAME"; exit 1; }
+          w=$(sed -n "s/^\$CSW_VERSION = '\(.*\)'/\1/p" csw.ps1)
+          [ "$w" = "$v" ] || { echo "csw.ps1 says $w, csw says $v"; exit 1; }
       - name: Lint and test
         run: |
           shellcheck csw install.sh tests/*.sh tests/fakes/* tools/*.sh
           SHELLS="dash bash busybox-ash" sh tests/run.sh
       - name: Checksum
-        run: sha256sum csw > csw.sha256
+        run: |
+          sha256sum csw > csw.sha256
+          sha256sum csw.ps1 csw.cmd > csw-windows.sha256
       # lets anyone check the file came from this workflow: gh attestation verify csw --repo ric-dg/csw
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: csw
+          subject-path: |
+            csw
+            csw.ps1
+            csw.cmd
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" csw csw.sha256 install.sh \
+          gh release create "$GITHUB_REF_NAME" csw csw.sha256 install.sh csw.ps1 csw.cmd csw-windows.sha256 install.ps1 \
             --title "$GITHUB_REF_NAME" --notes "See CHANGELOG.md. Verify: sha256sum -c csw.sha256, or gh attestation verify csw --repo $GITHUB_REPOSITORY"
