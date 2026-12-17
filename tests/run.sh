@@ -22,6 +22,10 @@ check() { # check DESCRIPTION COMMAND...
 }
 has_text() { printf '%s' "$1" | grep -q -- "$2"; }
 fails_text() { ! has_text "$@"; }
+ago() { # touch -t stamp for N seconds ago (GNU and BusyBox date -d @, BSD date -r)
+	set -- $(($(date +%s) - $1))
+	date -d "@$1" +%Y%m%d%H%M.%S 2>/dev/null || date -r "$1" +%Y%m%d%H%M.%S
+}
 
 # a bin dir with real tools, minus any HTTP client (each run adds exactly one fake)
 BASE=$(mktemp -d)
@@ -206,7 +210,7 @@ EOF
 		# stale lock from a crashed holder (2 minutes old) is taken over
 		creds "$R/z" SECRET-mid REFRESH-z -100
 		mkdir "$R/z/.oauth_refresh.lock"
-		touch -d '-2 min' "$R/z/.oauth_refresh.lock"
+		touch -t "$(ago 120)" "$R/z/.oauth_refresh.lock" # -t, not -d '-2 min': BusyBox touch has no relative dates
 		CSW_TTL=0 c ls >/dev/null
 		check "stale lock taken over and login refreshed" grep -q SECRET-fresh "$R/z/.credentials.json"
 
