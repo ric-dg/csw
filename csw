@@ -17,6 +17,7 @@
 #                       same shared history, no login, no usage limits; URLS (comma-separated)
 #                       pins it to those Ollama servers, e.g. local-mac on http://127.0.0.1:11434 and
 #                       local-pc on a tunnel's http://127.0.0.1:11435 (default: local-llm's own order)
+#   csw local NAME [URLS|--auto]  show or change a local account's Ollama servers (--auto: local-llm's order)
 #   csw login NAME      sign in again
 #   csw rm NAME         forget an account (asks you to retype the name)
 #   csw relink          re-apply the shared links
@@ -63,6 +64,20 @@ LOCAL_MARK=.csw-local # in an account folder: a local-model account (csw add NAM
 die() { printf 'csw: %s\n' "$*" >&2; exit 1; }
 warn() { printf 'csw: %s\n' "$*" >&2; }
 has() { command -v "$1" >/dev/null 2>&1; }
+
+# comma-separated http(s)://host[:port]: a local account's Ollama servers. Builtins only (no forks)
+valid_urls() {
+	local u rest
+	case $1 in '' | *[!A-Za-z0-9:/._,-]* | ,* | *, | *,,*) die "URLS: comma-separated http(s)://host[:port], e.g. http://127.0.0.1:11435" ;; esac
+	rest=$1,
+	while [ -n "$rest" ]; do
+		u=${rest%%,*}
+		rest=${rest#*,}
+		case $u in http://?* | https://?*) ;; *) die "URLS: '$u' is not http(s)://host[:port]" ;; esac
+		u=${u#*://}
+		case $u in */* | :* | *: | *:*:* | *:*[!0-9]*) die "URLS: '$u' is not host[:port]" ;; esac
+	done
+}
 
 valid_name() {
 	case $1 in '' | *[!A-Za-z0-9_-]*) die "account names: letters, digits, - and _" ;; esac
@@ -406,6 +421,13 @@ local_line() {
 	esac
 }
 
+# set a local account's URLs ('' = local-llm's own order): written whole (temp + rename), and its cached reading
+# dropped so the next ls asks the new servers instead of showing a reading up to TTL seconds old
+local_set() {
+	printf '%s\n' "$2" >"$ROOT/$1/$LOCAL_MARK.tmp" && mv -f "$ROOT/$1/$LOCAL_MARK.tmp" "$ROOT/$1/$LOCAL_MARK"
+	rm -f "$CACHE/$1.json"
+}
+
 # a local account's pinned URLs (line 1 of its marker; empty = local-llm's own order) in LOCAL_H
 local_hosts() {
 	LOCAL_H=
@@ -698,18 +720,27 @@ main() {
 		need claude
 		[ ! -e "$ROOT/$2" ] || die "account '$2' exists (csw login $2 to sign in again)"
 		case ${3-} in '' | --local) ;; *) die "usage: csw add NAME [--local [URLS]]" ;; esac
-		case ${4-} in *[!A-Za-z0-9:/._,-]*) die "URLS: comma-separated, e.g. http://127.0.0.1:11435" ;; esac
 		[ -z "${4-}" ] || [ "${3-}" = --local ] || die "usage: csw add NAME [--local [URLS]]"
+		[ -z "${4-}" ] || valid_urls "$4"
 		link "$2"
 		[ -s "$STATE/current" ] || set_current "$2"
 		if [ "${3-}" = --local ]; then
-			printf '%s\n' "${4-}" >"$ROOT/$2/$LOCAL_MARK"
+			local_set "$2" "${4-}"
 			echo "csw: local account '$2' created: Claude Code on the local model (local-llm code), shared history"
 			has local-llm || warn "local-llm is not installed yet (the claude-best-practices kit)"
 			return 0
 		fi
 		echo "csw: account '$2' created; signing in..."
 		CLAUDE_CONFIG_DIR=$ROOT/$2 claude auth login
+		;;
+	local)
+		valid_name "${2-}"
+		[ -e "$ROOT/$2/$LOCAL_MARK" ] || die "'$2' is not a local account (csw add $2 --local [URLS])"
+		case ${3-} in
+		'') local_hosts "$2"; echo "${LOCAL_H:-auto: the order local-llm picks}" ;;
+		--auto) local_set "$2" ''; echo "csw: $2 uses local-llm's own order" ;;
+		*) valid_urls "$3"; local_set "$2" "$3"; echo "csw: $2 uses $3" ;;
+		esac
 		;;
 	login)
 		valid_name "${2-}"

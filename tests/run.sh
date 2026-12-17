@@ -131,6 +131,16 @@ EOF
 	c run >/dev/null 2>&1
 	check "run on a pinned local account sets LOCAL_LLM_HOSTS" grep -qx 'http://127.0.0.1:11435' "$FAKE_STATE/local-hosts"
 	check "add --local rejects odd URLs" fails add bad --local 'http://x;rm'
+	check "csw local shows the URLs" has_text "$(c local lpc)" '^http://127.0.0.1:11435$'
+	c local lpc http://127.0.0.1:11436 >/dev/null
+	check "csw local changes them; ls asks the new ones at once (cached reading dropped)" \
+		has_text "$(c ls 2>/dev/null)" '^. lpc .*coder @ 127.0.0.1:11436'
+	c local lpc --auto >/dev/null
+	check "csw local --auto: the order local-llm picks" has_text "$(c local lpc)" '^auto:'
+	# shellcheck disable=SC2329 # called through check()
+	bad_urls() { fails local lpc ftp://x && fails local lpc 'http://a:b' && fails local lpc http://x/path && fails local lpc 'http://x,' && fails add bad2 --local 'http://x y'; }
+	check "csw local and add refuse anything but http(s)://host[:port]" bad_urls
+	check "csw local refuses an account that is not local" fails local x
 	echo lpc | c rm lpc >/dev/null
 	c use "$before" >/dev/null
 	echo loc | c rm loc >/dev/null
