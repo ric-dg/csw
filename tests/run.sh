@@ -89,6 +89,7 @@ run_suite() { # run_suite SHELL CLIENT: runs in a subshell; prints its own count
 	printf '%s\n' '{"display":"b","timestamp":200}' '{"display":"d","timestamp":400}' >"$W/shared/history.jsonl"
 	rm "$R/y/history.jsonl"
 	printf '%s\n' '{"display":"a","timestamp":100}' '{"display":"d","timestamp":400}' '{"display":"c","timestamp": 300}' >"$R/y/history.jsonl"
+	chmod 600 "$R/y/history.jsonl" # as Claude Code writes it
 	mkdir -p "$W/home"
 	check "doctor names an item an account does not share" has_text "$(HOME=$W/home c doctor 2>&1)" 'PROBLEM  y does not share: history.jsonl'
 	c relink >/dev/null
@@ -98,7 +99,7 @@ run_suite() { # run_suite SHELL CLIENT: runs in a subshell; prints its own count
 	check "relink keeps the account's own copy under .unshared" sh -c 'ls "$0"/.unshared/history.jsonl.*' "$R/y"
 	check "doctor: nothing unshared after relink" fails_text "$(HOME=$W/home c doctor 2>&1)" 'does not share'
 	# the case older csw left behind: no shared history at all, an own copy in the account
-	mv "$W/shared/history.jsonl" "$W/history.keep" && rm "$R/z/history.jsonl" && : >"$R/z/history.jsonl"
+	mv "$W/shared/history.jsonl" "$W/history.keep" && rm "$R/z/history.jsonl" && : >"$R/z/history.jsonl" && chmod 600 "$R/z/history.jsonl"
 	check "doctor names an own history when the shared dir has none" has_text "$(HOME=$W/home c doctor 2>&1)" 'PROBLEM  z does not share: history.jsonl'
 	c relink >/dev/null
 	check "relink creates the shared history and links it" [ "$(readlink "$R/z/history.jsonl")" = "$W/shared/history.jsonl" ]
@@ -248,7 +249,7 @@ EOF
 			out=$(fish --no-config -c "source $W/init.fish; claude --hi")
 			check "init fish: fast path starts claude directly" has_text "$out" "dir=$R/x args=--hi"
 		fi
-		rm "$R/x/history.jsonl" && : >"$R/x/history.jsonl"
+		rm "$R/x/history.jsonl" && : >"$R/x/history.jsonl" && chmod 600 "$R/x/history.jsonl"
 		# shellcheck disable=SC2016
 		out=$($SH -c '. "$1"; claude --hi' _ "$W/init.sh")
 		check "init sh: an unshared prompt history defers to csw run" has_text "$out" 'CSW-CALLED run --hi'
