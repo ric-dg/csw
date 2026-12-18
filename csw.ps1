@@ -38,7 +38,7 @@
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$CSW_VERSION = '0.2.0'
+$CSW_VERSION = '0.3.0'
 $HomeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
 function Get-Dir($xdg, $rel) { $b = if ($xdg) { $xdg } else { Join-Path $HomeDir $rel }; Join-Path $b 'claude-accounts' }
 $SHARED = if ($env:CSW_SHARED) { $env:CSW_SHARED } else { Join-Path $HomeDir '.claude' }
@@ -717,6 +717,23 @@ function Cmd-Doctor {
 		$cred = (Test-Path -LiteralPath (Join-Path $d '.credentials.json')) -and (Get-Item -LiteralPath (Join-Path $d '.credentials.json')).Length -gt 0
 		$un = @(Get-Unshared $d)
 		'  {0,-10} login:{1,-5} shared:{2,-4}{3}{4}' -f $a, $(if (Test-LocalAccount $a) { 'local' } elseif ($cred) { 'yes' } else { 'NO' }), $(if ($un.Count -eq 0) { 'yes' } else { 'NO' }), $(if ($a -eq $cur) { '  (current)' }), $(if ($un.Count) { "  not shared: $($un -join ' ') (csw relink)" })
+	}
+	# a `claude` function copied from an older `csw init pwsh` misses newer checks: compare each copy with this version's
+	$want = (@((Cmd-Init 'pwsh') -split "\r?\n") -join "`n").TrimEnd()
+	$files = @()
+	if ($PROFILE) { $files += $PROFILE.CurrentUserAllHosts, $PROFILE.CurrentUserCurrentHost }
+	if ($env:CSW_PROFILE) { $files += $env:CSW_PROFILE } # test hook, as in install.ps1
+	foreach ($f in @($files | Where-Object { $_ } | Select-Object -Unique)) {
+		if (-not [IO.File]::Exists($f)) { continue }
+		$on = $false
+		$got = @(foreach ($l in [IO.File]::ReadAllLines($f)) {
+			if ($l -eq '# csw: `claude` uses the current account (fast path: no extra process)') { $on = $true }
+			if ($on) { $l; if ($l -eq '}') { break } }
+		})
+		if ($got.Count -and (($got -join "`n").TrimEnd() -ne $want)) {
+			"  PROBLEM  $f has an older claude function: re-run the installer, or replace it with the output of csw init pwsh"
+			$bad = $true
+		}
 	}
 	if (Test-Path -LiteralPath $ROOT) {
 		try {

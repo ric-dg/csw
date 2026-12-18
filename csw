@@ -34,13 +34,14 @@
 # command line (except with BusyBox wget, which csw warns about).
 #
 # Needs: a POSIX sh with `local` (dash, bash, BusyBox ash, zsh, mksh), Linux or WSL
-# (logins in ~/.claude*/.credentials.json), claude, jq >= 1.6, and curl or wget.
+# (logins in ~/.claude*/.credentials.json; macOS only when Claude Code falls back to that
+# file instead of the Keychain), claude, jq >= 1.6, and curl or wget.
 # Optional: fzf. Uses the same unofficial endpoints as Claude Code's /usage.
 # Not affiliated with Anthropic. MIT licence. https://github.com/ric-dg/csw
 set -eu
 umask 077 # everything csw creates (logins, caches, temp files) is private
 
-CSW_VERSION=0.2.0
+CSW_VERSION=0.3.0
 SHARED=${CSW_SHARED:-$HOME/.claude}
 ROOT=${XDG_DATA_HOME:-$HOME/.local/share}/claude-accounts
 STATE=${XDG_STATE_HOME:-$HOME/.local/state}/claude-accounts
@@ -656,7 +657,7 @@ EOF
 }
 
 cmd_doctor() {
-	local c v bad=0 a f l s
+	local c v bad=0 a f l s os
 	echo "csw $CSW_VERSION"
 	for c in claude jq curl wget fzf; do
 		if has "$c"; then
@@ -676,6 +677,7 @@ cmd_doctor() {
 	fi
 	load_accounts
 	load_current
+	os=$(uname -s 2>/dev/null) || os=
 	echo "accounts in $ROOT:"
 	[ -n "$ACCOUNTS" ] || echo "  (none: csw add NAME)"
 	for a in $ACCOUNTS; do
@@ -683,6 +685,8 @@ cmd_doctor() {
 		if unshared "$ROOT/$a"; then s=yes; else s=NO; fi
 		printf '  %-10s login:%-5s shared:%-4s%s\n' "$a" "$l" "$s" "$([ "$a" = "$CUR" ] && echo '  (current)' || true)"
 		[ "$s" = yes ] || { echo "  PROBLEM  $a does not share: $UNSHARED (csw relink)"; bad=1; }
+		[ "$l" != NO ] || [ "$os" != Darwin ] ||
+			echo "  note     $a: on macOS Claude Code keeps logins in the Keychain unless it falls back to $a/.credentials.json, the only place csw can read"
 	done
 	# a `claude` function copied from an older `csw init` misses newer checks: compare each copy with this version's
 	for f in "${XDG_CONFIG_HOME:-$HOME/.config}/fish/functions/claude.fish" \
