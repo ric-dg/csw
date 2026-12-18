@@ -23,6 +23,7 @@ jobs:
         run: |
           shellcheck csw install.sh tests/*.sh tests/fakes/* tools/*.sh
           python3 -m py_compile tools/upstream-values.py
+          sh tests/upstream-values.sh
       # every scenario under dash, bash and busybox ash, each with curl, GNU wget and BusyBox wget
       - name: Test
         run: SHELLS="dash bash busybox-ash" sh tests/run.sh

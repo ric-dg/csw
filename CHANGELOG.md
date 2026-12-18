@@ -13,6 +13,16 @@ versions follow [Semantic Versioning](https://semver.org/).
   rights or Developer Mode are needed. `csw init pwsh|cmd` prints the `claude` function
   or doskey macro. Tests: `tests/run.ps1`.
 - Releases now also carry `csw.ps1`, `csw.cmd`, `install.ps1` and `csw-windows.sha256`.
+### Fixed (upstream watch)
+- The daily upstream check failed on every Claude Code release since it moved to bytecode
+  builds (issue #2): `tools/upstream-values.py` looked for the OAuth settings object,
+  which these builds no longer contain. It now also reads the packed string table: token
+  URL, beta header and usage path by their shape; csw's client id is confirmed present,
+  never picked from other UUIDs. Run-on strings in the table are not taken for new paths.
+  Tests on made-up binaries: `tests/upstream-values.sh`.
+- A rate-limited (HTTP 429) usage probe is retried once, then reported as inconclusive
+  instead of drift.
+
 ## [0.2.0] - 2026-11-13
 
 ### Added
