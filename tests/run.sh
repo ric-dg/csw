@@ -206,8 +206,15 @@ EOF
 	check "no temp files left" [ -z "$(find "$W" -type f \( -name '.refresh.*' -o -name '.request.*' -o -name '.headers.*' -o -name 'csw.*' -o -name '*.tmp' \))" ]
 	check "all csw files private" [ -z "$(open_files "$W/data" "$W/state" "$W/cache")" ]
 	chmod 644 "$R/z/.credentials.json"
-	check "doctor finds a file others can read (also on macOS)" has_text "$(HOME=$W/home c doctor 2>&1)" 'readable by others'
+	check "doctor finds a login file others can read (also on macOS)" has_text "$(HOME=$W/home c doctor 2>&1)" 'others can read .*z/.credentials.json'
 	chmod 600 "$R/z/.credentials.json"
+	# Claude Code writes its own logs 644 inside the account folder (700): out of others' reach, not a problem
+	: >"$R/z/daemon.log" && chmod 644 "$R/z/daemon.log"
+	check "doctor: a 644 file inside a private account folder is fine" fails_text "$(HOME=$W/home c doctor 2>&1)" 'others can read'
+	chmod 755 "$R/z"
+	check "doctor finds an account folder others can enter" has_text "$(HOME=$W/home c doctor 2>&1)" 'others can read .*claude-accounts/z'
+	chmod 700 "$R/z"
+	rm -f "$R/z/daemon.log"
 	if [ "$CLIENT" = busybox-wget ]; then
 		check "BusyBox wget warns about argv" grep -q 'BusyBox wget' "$W/err"
 	else

@@ -801,10 +801,16 @@ cmd_doctor() {
 		[ -z "$c" ] || [ "$c" = "$(cmd_init "$s")" ] ||
 			{ echo "  PROBLEM  $f has an older claude function: replace it with the output of csw init $s"; bad=1; }
 	done
-	# -perm /077 is GNU only (BSD and macOS find reject it): any group or other bit, spelled the portable way
-	if [ -n "$(find "$ROOT" "$STATE" "$CACHE" -type f \( -perm -040 -o -perm -020 -o -perm -010 -o -perm -004 -o \
-		-perm -002 -o -perm -001 \) 2>/dev/null | head -n 1)" ]; then
-		echo "  PROBLEM  some csw files are readable by others: chmod -R go-rwx $ROOT $STATE $CACHE"
+	# What keeps logins private is the folders (700): a file inside one is out of others' reach whatever its mode, and
+	# Claude Code writes its own logs and caches there 644. So: the three folders and their direct subfolders (the
+	# accounts), and every login file as a second line of defence. -perm /077 is GNU only (BSD and macOS find reject
+	# it): any group or other bit, spelled the portable way.
+	f=$(find "$ROOT" "$STATE" "$CACHE" -maxdepth 1 -type d \( -perm -040 -o -perm -020 -o -perm -010 -o -perm -004 -o \
+		-perm -002 -o -perm -001 \) 2>/dev/null | head -n 1)
+	[ -n "$f" ] || f=$(find "$ROOT" -maxdepth 2 -name .credentials.json -type f \( -perm -040 -o -perm -020 -o -perm -010 -o \
+		-perm -004 -o -perm -002 -o -perm -001 \) 2>/dev/null | head -n 1)
+	if [ -n "$f" ]; then
+		echo "  PROBLEM  others can read $f: chmod -R go-rwx $ROOT $STATE $CACHE"
 		bad=1
 	fi
 	[ "$bad" = 0 ] && echo "all good" || return 1
