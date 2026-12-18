@@ -28,6 +28,8 @@ unset CI
 # the caller's Claude and local-llm settings must not reach the code under test
 unset CLAUDE_CONFIG_DIR LOCAL_LLM_HOSTS LOCAL_LLM_CONFIG_DIR CSW_LOCAL
 mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; } # GNU/BusyBox stat, then BSD/macOS stat
+# files readable or writable by group or others (-perm /077 is GNU only: BSD and macOS find reject it)
+open_files() { find "$@" -type f \( -perm -040 -o -perm -020 -o -perm -010 -o -perm -004 -o -perm -002 -o -perm -001 \); }
 ago() { # touch -t stamp for N seconds ago (GNU and BusyBox date -d @, BSD date -r)
 	set -- $(($(date +%s) - $1))
 	date -d "@$1" +%Y%m%d%H%M.%S 2>/dev/null || date -r "$1" +%Y%m%d%H%M.%S
@@ -36,7 +38,7 @@ ago() { # touch -t stamp for N seconds ago (GNU and BusyBox date -d @, BSD date 
 # a bin dir with real tools, minus any HTTP client (each run adds exactly one fake)
 BASE=$(mktemp -d)
 for t in sh dash bash date cat jq sed grep awk sort head cut tr mktemp mkdir rmdir rm mv cp chmod stat \
-	kill ln basename dirname env sleep ls find touch wc printf readlink tail true sha256sum fish; do
+	kill ln basename dirname env sleep ls find touch wc printf readlink tail true sha256sum fish cmp zsh; do
 	p=$(command -v "$t" 2>/dev/null) && ln -s "$p" "$BASE/$t"
 done
 ln -s "$FAKES/claude" "$BASE/claude"
@@ -120,6 +122,13 @@ run_suite() { # run_suite SHELL CLIENT: runs in a subshell; prints its own count
 	check "ls shows z's Fable weekly limit" has_text "$out" 'z .*Fable 7%'
 	check "ls shows - for an account without per-model limits" has_text "$out" 'y .*33%.* - '
 	check "ls footer names the time zone with its UTC offset" has_text "$out" 'times in .*(UTC[+-][0-9][0-9]:[0-9][0-9])'
+	# the footer's UTC time is worked out from local time and offset (no second date call): a +05:30 zone is 330 min ahead
+	# shellcheck disable=SC2329 # called through check()
+	utc_math() {
+		CSW_TTL=99999 TZ=XST-5:30 c ls 2>/dev/null | sed -n 's/.* \([0-9][0-9]\):\([0-9][0-9]\) here = \([0-9][0-9]\):\([0-9][0-9]\) UTC.*/\1 \2 \3 \4/p' |
+			awk '{ d = ($1 * 60 + $2) - ($3 * 60 + $4); exit !((d + 1440) % 1440 == 330) }'
+	}
+	check "ls footer: UTC time = local time - offset" utc_math
 	check "no local line without local-llm" fails_text "$out" '^  local '
 	# claude-local line: a stand-in local-llm answers like `local-llm status --code`
 	printf '#!/bin/sh\necho "coder @ http://127.0.0.1:11434"\n' >"$W/bin/local-llm"
@@ -127,6 +136,12 @@ run_suite() { # run_suite SHELL CLIENT: runs in a subshell; prints its own count
 	check "ls ends with the local model line when local-llm is installed" has_text "$(c ls 2>/dev/null)" \
 		'^  local      coder @ 127.0.0.1:11434 · no usage limits · claude-local$'
 	check "CSW_LOCAL=0 hides the local line" fails_text "$(CSW_LOCAL=0 c ls 2>/dev/null)" '^  local '
+	printf '#!/bin/sh\necho probed >>"$FAKE_STATE/probes"; echo "coder @ http://127.0.0.1:11434"\n' >"$W/bin/local-llm"
+	c ls >/dev/null 2>&1
+	check "the local model's answer is reused within TTL (no probe on each ls)" [ ! -e "$FAKE_STATE/probes" ]
+	CSW_TTL=0 c ls >/dev/null 2>&1
+	check "TTL 0 probes again" [ -s "$FAKE_STATE/probes" ]
+	check "CSW_FOOTER=0 (picker reloads) leaves the footer out" fails_text "$(CSW_FOOTER=0 c ls 2>/dev/null)" '^times in'
 	# the picker (plain menu: no terminal, no fzf here): typing local starts claude-local, the account stays
 	printf '#!/bin/sh\ncase ${1-} in code) echo started >"$FAKE_STATE/local-started" ;; *) echo "coder @ http://127.0.0.1:11434" ;; esac\n' >"$W/bin/local-llm"
 	before=$(cat "$W/state/claude-accounts/current")
@@ -176,7 +191,8 @@ EOF
 	c use "$before" >/dev/null
 	echo loc | c rm loc >/dev/null
 	printf '#!/bin/sh\nexit 3\n' >"$W/bin/local-llm"
-	check "ls says when no local model answers" has_text "$(c ls 2>/dev/null)" '^  local      no local model reachable'
+	check "ls says when no local model answers (asked again: TTL 0)" has_text "$(CSW_TTL=0 c ls 2>/dev/null)" '^  local      no local model reachable'
+	check "a failed probe is not reused: asked again on the next ls" has_text "$(c ls 2>/dev/null)" '^  local      no local model reachable'
 	rm -f "$W/bin/local-llm"
 	check "a shell on Windows says local time, not made-up initials" has_text "$(OS=Windows_NT c ls 2>/dev/null)" \
 		'times in local time (UTC'
@@ -187,8 +203,11 @@ EOF
 	check "refresh saved the rotated refresh token" grep -q REFRESH-rotated "$R/x/.credentials.json"
 	check "refreshed login stays mode 600" [ "$(mode "$R/x/.credentials.json")" = 600 ]
 	check "no lock left behind" [ ! -e "$R/x/.oauth_refresh.lock" ] && check "no legacy lock left" [ ! -e "$R/x.lock" ]
-	check "no temp files left" [ -z "$(find "$W" -type f \( -name '.refresh.*' -o -name '.request.*' -o -name '.headers.*' -o -name 'csw.*' \))" ]
-	check "all csw files private" [ -z "$(find "$W/data" "$W/state" "$W/cache" -type f -perm /077)" ]
+	check "no temp files left" [ -z "$(find "$W" -type f \( -name '.refresh.*' -o -name '.request.*' -o -name '.headers.*' -o -name 'csw.*' -o -name '*.tmp' \))" ]
+	check "all csw files private" [ -z "$(open_files "$W/data" "$W/state" "$W/cache")" ]
+	chmod 644 "$R/z/.credentials.json"
+	check "doctor finds a file others can read (also on macOS)" has_text "$(HOME=$W/home c doctor 2>&1)" 'readable by others'
+	chmod 600 "$R/z/.credentials.json"
 	if [ "$CLIENT" = busybox-wget ]; then
 		check "BusyBox wget warns about argv" grep -q 'BusyBox wget' "$W/err"
 	else
@@ -202,12 +221,68 @@ EOF
 	check "per-model column hidden when no account has one" fails_text "$out" 'MODEL 7-DAY'
 	mv "$W/z.keep" "$W/cache/claude-accounts/z.json"
 
+	# data safety: an account's own folders (a former standalone config dir) are merged into the shared ones
+	c add m >/dev/null
+	rm "$R/m/projects" "$R/m/todos"
+	mkdir -p "$R/m/projects/-home-p" "$R/m/projects/-home-q" "$R/m/todos" "$W/shared/projects/-home-p"
+	echo own >"$R/m/projects/-home-p/aaaa.jsonl"
+	echo own-q >"$R/m/projects/-home-q/bbbb.jsonl"
+	echo same >"$R/m/projects/-home-p/same.jsonl" && echo same >"$W/shared/projects/-home-p/same.jsonl"
+	echo mine >"$R/m/projects/-home-p/clash.jsonl" && echo theirs >"$W/shared/projects/-home-p/clash.jsonl"
+	echo t >"$R/m/todos/t1.json"
+	c relink >/dev/null 2>"$W/err"
+	check "relink merges an account's own sessions into the shared folder" [ "$(cat "$W/shared/projects/-home-p/aaaa.jsonl")" = own ]
+	check "relink merges a whole project folder the shared one lacks" [ "$(cat "$W/shared/projects/-home-q/bbbb.jsonl")" = own-q ]
+	check "relink merges other shared folders too" [ -s "$W/shared/todos/t1.json" ]
+	check "relink never overwrites a shared session" [ "$(cat "$W/shared/projects/-home-p/clash.jsonl")" = theirs ]
+	check "relink keeps a clashing session aside" sh -c 'grep -qx mine "$0"/.unshared/projects.*/-home-p/clash.jsonl' "$R/m"
+	check "relink says what it kept aside" grep -q 'clashed with the shared copy' "$W/err"
+	check "relink links the merged folder" [ "$(readlink "$R/m/projects")" = "$W/shared/projects" ]
+	check "doctor lists what was kept aside" has_text "$(HOME=$W/home c doctor 2>&1)" 'm kept aside .*projects\.'
+	# a link that points somewhere else (or nowhere) is not "shared"; relink points it at the shared copy
+	rm "$R/m/todos" && ln -s "$W/nowhere" "$R/m/todos"
+	check "doctor: a stray link does not count as shared" has_text "$(HOME=$W/home c doctor 2>&1)" 'PROBLEM  m does not share: todos'
+	c relink >/dev/null 2>&1
+	check "relink repoints a stray link" [ "$(readlink "$R/m/todos")" = "$W/shared/todos" ]
+	# rm keeps what was kept aside, and forgets the account as the current one
+	c use m >/dev/null
+	echo m | c rm m >/dev/null
+	check "rm keeps an account's set-aside files" sh -c 'grep -qx mine "$0"/removed/m.*/projects.*/-home-p/clash.jsonl' "$W/state/claude-accounts"
+	check "rm of the current account clears the choice" [ ! -e "$W/state/claude-accounts/current" ]
+	c use x >/dev/null
+
+	# refresh: a 2xx reply without a usable token is never saved as the login
+	for reply in empty notoken; do
+		creds "$R/z" SECRET-mid REFRESH-z -100
+		out=$(FAKE_TOKEN_REPLY=$reply CSW_TTL=0 c ls 2>/dev/null)
+		check "refresh: a $reply reply keeps the old login" grep -q '"refreshToken":"REFRESH-z"' "$R/z/.credentials.json"
+		check "refresh: a $reply reply writes no null token" fails_text "$(cat "$R/z/.credentials.json")" 'null'
+		check "refresh: a $reply reply says the login expired" has_text "$out" 'z .*login expired'
+	done
+	creds "$R/z" SECRET-mid REFRESH-z 3600
+	# temp files a killed csw left (they hold tokens) are removed; those of a live process stay
+	sleep 30 & live=$!
+	: >"$W/cache/claude-accounts/.headers.x.999999" && : >"$W/cache/claude-accounts/.headers.x.$live"
+	CSW_TTL=0 c ls >/dev/null 2>&1
+	check "ls removes a dead process's header file" [ ! -e "$W/cache/claude-accounts/.headers.x.999999" ]
+	check "ls keeps a live process's header file" [ -e "$W/cache/claude-accounts/.headers.x.$live" ]
+	kill "$live" 2>/dev/null; wait "$live" 2>/dev/null
+	rm -f "$W/cache/claude-accounts/.headers.x.$live"
+
 	# best / use / auto / run
 	check "best picks the emptiest account" has_text "$(c best)" 'now using x'
 	c use y >/dev/null
 	c auto 90 >/dev/null
+	c auto 95 >/dev/null
+	rm -f "$FAKE_STATE/usage-calls"
+	CSW_TTL=0 c run >/dev/null 2>&1
+	check "auto under the threshold asks only the current account's usage" [ "$(wc -l <"$FAKE_STATE/usage-calls")" -eq 1 ]
+	c auto 90 >/dev/null
+	rm -f "$FAKE_STATE/usage-calls"
 	out=$(CSW_TTL=0 c run --flag 2>&1)
 	check "auto-switch leaves y at 92%" has_text "$out" 'switching to x'
+	check "auto-switch asks each logged-in account once" \
+		[ "$(wc -l <"$FAKE_STATE/usage-calls")" -eq "$(sh -c 'set -- "$0"/*/.credentials.json; echo $#' "$R")" ]
 	check "run starts claude in the chosen account" has_text "$out" "dir=$R/x args=--flag"
 	check "auto-switch remembers the new account" [ "$(cat "$W/state/claude-accounts/current")" = x ]
 	c auto off >/dev/null
@@ -244,6 +319,11 @@ EOF
 		out=$($SH -c '. "$1"; claude --hi' _ "$W/init.sh")
 		check "init sh: auto on defers to csw run" has_text "$out" 'CSW-CALLED run --hi'
 		c auto off >/dev/null
+		# zsh: the macOS default shell; the function must parse and take the fast path there too
+		if command -v zsh >/dev/null 2>&1; then
+			out=$(zsh -fc '. "$1"; shift; claude "$@"' _ "$W/init.sh" --hi)
+			check "init sh in zsh: fast path starts claude directly" has_text "$out" "dir=$R/x args=--hi"
+		fi
 		if command -v fish >/dev/null 2>&1; then
 			c init fish >"$W/init.fish"
 			out=$(fish --no-config -c "source $W/init.fish; claude --hi")

@@ -2,6 +2,13 @@
 # Emulates Anthropic's token and usage endpoints for the tests.
 # endpoint URL HEADERS_FILE [BODY_FILE]: prints the response, exits 22 on an HTTP error.
 url=$1 hdrs=$2 body=${3-}
+# FAKE_LATENCY=SECONDS: a network round trip, for tools/bench.py
+[ -z "${FAKE_LATENCY-}" ] || sleep "$FAKE_LATENCY"
+# FAKE_TOKEN_REPLY=empty|notoken: a token endpoint that answers 2xx without a usable token
+case $url:${FAKE_TOKEN_REPLY-} in
+*/token:empty) exit 0 ;;
+*/token:notoken) echo '{"error":{"type":"overloaded_error"}}'; exit 0 ;;
+esac
 case $url in
 */token)
 	[ -n "$body" ] && grep -q '"grant_type":"refresh_token"' "$body" && grep -q '"refresh_token":"REFRESH-' "$body" &&
@@ -9,6 +16,7 @@ case $url in
 	n=$(($(cat "$FAKE_STATE/refreshes" 2>/dev/null || echo 0) + 1)); echo "$n" >"$FAKE_STATE/refreshes"
 	printf '{"access_token":"SECRET-fresh-%s","expires_in":28800,"refresh_token":"REFRESH-rotated","scope":"user:inference user:profile"}\n' "$n" ;;
 */usage)
+	echo u >>"$FAKE_STATE/usage-calls"
 	tok=$(sed -n 's/^Authorization: Bearer //p' "$hdrs")
 	grep -q '^anthropic-beta: oauth-2025-04-20$' "$hdrs" || exit 22
 	case $tok in SECRET-*fail*) exit 22 ;; SECRET-*) ;; *) exit 22 ;; esac

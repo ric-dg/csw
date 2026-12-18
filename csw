@@ -180,32 +180,76 @@ in_use() {
 }
 
 # --- shared data ---------------------------------------------------------------
-share() { # point item $2 of account dir $1 at the shared copy; real files go to .unshared/
-	[ -L "$1/$2" ] && return 0
-	if [ -e "$1/$2" ]; then
-		mkdir -p "$1/.unshared"
-		mv "$1/$2" "$1/.unshared/$2.$(date +%Y%m%d-%H%M%S)"
+# share DIR ITEM: point DIR/ITEM at the shared copy. An account's own folder (a former standalone config dir, or
+# Claude Code run before csw linked it) is merged in first, so its conversations stay listed in every account; only
+# what clashes with the shared copy is kept aside, under DIR/.unshared/ (csw doctor lists it, csw rm keeps it).
+share() {
+	if [ -L "$1/$2" ]; then
+		[ ! "$1/$2" -ef "$SHARED/$2" ] || return 0
+		warn "${1##*/}/$2 pointed at $(readlink "$1/$2"); it now points at $SHARED/$2"
+		rm -f "$1/$2"
+	elif [ -d "$1/$2" ] && [ -d "$SHARED/$2" ]; then
+		merge_into "$1/$2" "$SHARED/$2"
+		rmdir "$1/$2" 2>/dev/null || set_aside "$1" "$2"
+	elif [ -e "$1/$2" ]; then
+		if [ -f "$SHARED/$2" ] && cmp -s "$1/$2" "$SHARED/$2"; then rm -f "$1/$2"; else set_aside "$1" "$2"; fi
 	fi
 	ln -s "$SHARED/$2" "$1/$2"
 }
 
+# merge_into SRC DST: move SRC's entries into DST without overwriting anything. Folders merge recursively (projects/
+# holds one folder per working directory, sessions inside are UUID-named); an identical file is dropped; a clashing
+# one stays in SRC.
+merge_into() {
+	local e n
+	for e in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+		[ -e "$e" ] || [ -L "$e" ] || continue
+		n=${e##*/}
+		if [ ! -e "$2/$n" ] && [ ! -L "$2/$n" ]; then
+			mv "$e" "$2/$n"
+		elif [ -d "$e" ] && [ ! -L "$e" ] && [ -d "$2/$n" ]; then
+			merge_into "$e" "$2/$n"
+			rmdir "$e" 2>/dev/null || true
+		elif [ -f "$e" ] && cmp -s "$e" "$2/$n"; then
+			rm -f "$e"
+		fi
+	done
+}
+
+set_aside() { # set_aside DIR ITEM: keep what could not be shared under DIR/.unshared/, dated
+	mkdir -p "$1/.unshared"
+	mv "$1/$2" "$1/.unshared/$2.$(date +%Y%m%d-%H%M%S)"
+	# a merged prompt history is expected here; anything else is worth a look
+	[ "$2" = history.jsonl ] || warn "${1##*/}/$2 clashed with the shared copy: kept in $1/.unshared/ (csw doctor lists it)"
+}
+
 # merge_history FILE: add an account's own prompt history (older csw made one when ~/.claude had none) to the
 # shared one. Lines are kept byte for byte: exact duplicates dropped, then a stable sort by "timestamp", so up-arrow
-# and ctrl-r see one timeline. Written whole (temp + rename); the account's copy is then kept under .unshared/.
+# and ctrl-r see one timeline. Running sessions append to the shared file, so it is merged under the lock Claude
+# Code's proper-lockfile takes (<file>.lock), and redone if the file still grew meanwhile; then renamed into place
+# (Claude Code opens the file per write, so no writer keeps the old one). The account's copy goes to .unshared/.
 merge_history() {
-	local h=$SHARED/history.jsonl t=$SHARED/history.jsonl.csw.$$
-	awk 'NF && !seen[$0]++ {
-		t = 0
-		if (match($0, /"timestamp": *[0-9]+/)) { t = substr($0, RSTART, RLENGTH); sub(/.*: */, "", t) }
-		printf "%s\t%d\t%s\n", t, NR, $0
-	}' "$h" "$1" | sort -t '	' -k1,1n -k2,2n | cut -f3- >"$t"
+	local h=$SHARED/history.jsonl t=$SHARED/history.jsonl.csw.$$ n=0 size
+	if ! lock "$h.lock"; then warn "the shared prompt history stays locked: $1 is kept under .unshared/"; return 0; fi
+	while :; do
+		size=$(wc -c <"$h")
+		awk 'NF && !seen[$0]++ {
+			t = 0
+			if (match($0, /"timestamp": *[0-9]+/)) { t = substr($0, RSTART, RLENGTH); sub(/.*: */, "", t) }
+			printf "%s\t%d\t%s\n", t, NR, $0
+		}' "$h" "$1" | sort -t '	' -k1,1n -k2,2n | cut -f3- >"$t"
+		n=$((n + 1))
+		[ "$(wc -c <"$h")" != "$size" ] && [ "$n" -lt 5 ] || break
+	done
 	# a pipeline reports only its last command: an empty result for non-empty input means a step failed
 	if [ -s "$t" ] || { [ ! -s "$h" ] && [ ! -s "$1" ]; }; then
-		mv -f "$t" "$h"
+		# a linked history (dotfiles) is written through, not replaced by a plain file
+		if [ -L "$h" ]; then cat "$t" >"$h" && rm -f "$t"; else mv -f "$t" "$h"; fi
 	else
 		rm -f "$t"
 		warn "could not merge $1 into $h: it stays under .unshared/"
 	fi
+	unlock "$h.lock"
 }
 
 link() {
@@ -228,10 +272,12 @@ link() {
 unshared() {
 	local n
 	UNSHARED=
-	for n in $SHARE_DIRS; do [ -L "$1/$n" ] || UNSHARED="$UNSHARED $n"; done
+	# a link counts only when it reaches the shared copy (-ef: a test builtin, no fork); a dangling or stray one does not
+	for n in $SHARE_DIRS; do [ -L "$1/$n" ] && [ "$1/$n" -ef "$SHARED/$n" ] || UNSHARED="$UNSHARED $n"; done
 	# the history must always be linked (link makes it); the other files only when the shared copy exists
 	for n in $SHARE_FILES; do
-		[ -L "$1/$n" ] || { [ "$n" != history.jsonl ] && [ ! -e "$SHARED/$n" ]; } || UNSHARED="$UNSHARED $n"
+		{ [ -L "$1/$n" ] && [ "$1/$n" -ef "$SHARED/$n" ]; } || { [ "$n" != history.jsonl ] && [ ! -e "$SHARED/$n" ]; } ||
+			UNSHARED="$UNSHARED $n"
 	done
 	UNSHARED=${UNSHARED# }
 	[ -z "$UNSHARED" ]
@@ -293,24 +339,40 @@ login_state() {
 }
 
 refresh() {
-	local d=$ROOT/$1 c=$ROOT/$1/.credentials.json rc=0 st tmp
+	local d=$ROOT/$1 c=$ROOT/$1/.credentials.json rc=0 st tmp f p keep
 	lock "$d/.oauth_refresh.lock" || return 1
 	if ! lock "$d.lock"; then unlock "$d/.oauth_refresh.lock"; return 1; fi
 	st=$(login_state "$c") || st=expiring
 	if [ "${st%% *}" = expiring ]; then # still expiring after taking the lock (Claude may have just refreshed)
+		# temp files a killed csw left (they hold tokens): only those of processes that are gone
+		for f in "$d"/.refresh.*.*; do
+			[ -e "$f" ] || continue
+			p=${f#"$d"/.refresh.}
+			kill -0 "${p%%.*}" 2>/dev/null || rm -f "$f"
+		done
 		tmp=$d/.refresh.$$
 		echo 'Content-Type: application/json' >"$tmp.headers"
 		if jq -c --arg id "$CLIENT_ID" \
 			'{grant_type: "refresh_token", refresh_token: .claudeAiOauth.refreshToken, client_id: $id}' "$c" >"$tmp.request" &&
-			http "$TOKEN_URL" "$tmp.headers" "$tmp.request" >"$tmp.response" 2>/dev/null &&
-			jq --slurpfile r "$tmp.response" '
-				.claudeAiOauth.accessToken = $r[0].access_token
-				| .claudeAiOauth.expiresAt = ((now + $r[0].expires_in) * 1000 | floor)
-				| if $r[0].refresh_token then .claudeAiOauth.refreshToken = $r[0].refresh_token else . end
-				| if $r[0].scope then .claudeAiOauth.scopes = ($r[0].scope | split(" ")) else . end' "$c" >"$tmp.new" &&
-			[ -s "$tmp.new" ]; then
-			chmod 600 "$tmp.new"
-			mv "$tmp.new" "$c" # atomic replace
+			http "$TOKEN_URL" "$tmp.headers" "$tmp.request" >"$tmp.response" 2>/dev/null; then
+			# a 2xx reply without a usable token (empty, an error object) must never be saved as the login
+			if jq --slurpfile r "$tmp.response" '
+				($r[0] // {}) as $t
+				| if ($t.access_token | type) != "string" or ($t.expires_in | type) != "number" then error("no token") else . end
+				| .claudeAiOauth.accessToken = $t.access_token
+				| .claudeAiOauth.expiresAt = ((now + $t.expires_in) * 1000 | floor)
+				| if $t.refresh_token then .claudeAiOauth.refreshToken = $t.refresh_token else . end
+				| if $t.scope then .claudeAiOauth.scopes = ($t.scope | split(" ")) else . end' "$c" >"$tmp.new" 2>/dev/null &&
+				[ -s "$tmp.new" ] && chmod 600 "$tmp.new" && mv "$tmp.new" "$c"; then # atomic replace
+				:
+			else
+				rc=1
+				# the server may have rotated the refresh token, which makes the saved one useless: keep its reply
+				if jq -e '.refresh_token | type == "string"' "$tmp.response" >/dev/null 2>&1; then
+					keep=$d/.refresh-reply.$(date +%Y%m%d-%H%M%S).json
+					mv "$tmp.response" "$keep" && warn "could not save $1's new login; the server's reply (new refresh token) is kept in $keep"
+				fi
+			fi
 		else
 			rc=1
 		fi
@@ -322,7 +384,8 @@ refresh() {
 }
 
 # --- usage -------------------------------------------------------------------
-err_json() { printf '{"error":"%s"}\n' "$2" >"$1"; }
+# readings are written to a temp file and renamed, so a concurrent ls (watch, a picker reload) never reads half of one
+err_json() { printf '{"error":"%s"}\n' "$2" >"$1.$$.tmp" && mv -f "$1.$$.tmp" "$1"; }
 
 fetch() { # fetch NAME: refresh the login if needed and store the usage reading
 	local a=$1 c=$ROOT/$1/.credentials.json out=$CACHE/$1.json st tok hf
@@ -338,27 +401,37 @@ fetch() { # fetch NAME: refresh the login if needed and store the usage reading
 	# printf is a builtin, so the token reaches the private header file without argv
 	hf=$CACHE/.headers.$a.$$
 	printf 'Authorization: Bearer %s\nanthropic-beta: %s\n' "$tok" "$BETA" >"$hf"
-	if http "$USAGE_URL" "$hf" >"$out.tmp" 2>/dev/null && jq -e . "$out.tmp" >/dev/null 2>&1; then
-		mv "$out.tmp" "$out"
+	if http "$USAGE_URL" "$hf" >"$out.$$.tmp" 2>/dev/null && jq -e . "$out.$$.tmp" >/dev/null 2>&1; then
+		mv -f "$out.$$.tmp" "$out"
 	else
-		rm -f "$out.tmp"
+		rm -f "$out.$$.tmp"
 		err_json "$out" "usage unavailable (network or rate limit)"
 	fi
 	rm -f "$hf"
 }
 
-# Refetch readings that are missing or older than $TTL (all of them with "force"),
-# in parallel. Freshness comes from one stat call for every cached reading.
-fetch_all() {
-	local a m f now stale=''
-	load_accounts
-	[ -n "$ACCOUNTS" ] || return 0
+# shellcheck disable=SC2086 # a word list on purpose (names never contain spaces)
+fetch_all() { load_accounts; fetch_stale "$TTL" $ACCOUNTS; } # every account, as ls shows them
+
+# fetch_stale MAXAGE NAME...: refetch, in parallel, the readings that are missing or older than MAXAGE seconds
+# (all of them when MAXAGE <= 0). Freshness comes from one stat call for every cached reading.
+fetch_stale() {
+	local max=$1 names a m f p now stale=''
+	shift
+	[ $# -gt 0 ] || return 0
 	[ -d "$CACHE" ] || mkdir -p "$CACHE"
-	if [ "${1-}" = force ] || [ "$TTL" -le 0 ]; then
-		stale=" $ACCOUNTS "
+	# temp files a killed csw left behind (a header file holds a token): only those of processes that are gone
+	for f in "$CACHE"/.headers.*.* "$CACHE"/*.json.*.tmp; do
+		[ -e "$f" ] || continue
+		p=${f%.tmp}
+		kill -0 "${p##*.}" 2>/dev/null || rm -f "$f"
+	done
+	if [ "$max" -le 0 ]; then
+		stale=" $* "
 	else
+		names=$*
 		set --
-		for a in $ACCOUNTS; do
+		for a in $names; do
 			if [ -s "$CACHE/$a.json" ]; then set -- "$@" "$CACHE/$a.json"; else stale="$stale $a "; fi
 		done
 		if [ $# -gt 0 ]; then
@@ -366,7 +439,7 @@ fetch_all() {
 			while read -r m f; do
 				a=${f##*/}
 				a=${a%.json}
-				[ $((now - m)) -lt "$TTL" ] || stale="$stale $a "
+				[ $((now - m)) -lt "$max" ] || stale="$stale $a "
 			done <<EOF
 $(stat -c '%Y %n' "$@" 2>/dev/null || stat -f '%m %N' "$@" 2>/dev/null)
 EOF
@@ -416,17 +489,24 @@ rows() {
 
 # which clock the RESETS column uses; "PST" alone is ambiguous, so show the offset too
 tz_note() {
-	local z off name
+	local z off name hm m o
 	if [ "${CSW_UTC-}" = 1 ]; then echo "times in UTC (csw ls without --utc: local time)"; return; fi
 	z=$(date '+%Z %z %H:%M')
 	off=${z#* }
 	off=${off%% *}
 	name=${z%% *}
+	hm=${z##* }
 	# a shell on Windows (busybox-w32, Git Bash) makes %Z from the Windows zone name's initials ("MPST"),
 	# which looks like a real abbreviation but is not one
 	[ "${OS-}" != Windows_NT ] || name='local time'
-	printf 'times in %s (UTC%s:%s) · %s here = %s UTC · csw ls --utc for UTC\n' \
-		"$name" "${off%??}" "${off#???}" "${z##* }" "$(date -u +%H:%M)"
+	# UTC = local time - offset, in shell arithmetic (one date call, not two); 1x prefixes keep "08" from being octal
+	m=$((1${hm%:*} * 60 + 1${hm#*:} - 6100))
+	o=${off#?}
+	o=$((1${o%??} * 60 + 1${o#??} - 6100))
+	case $off in -*) m=$((m + o)) ;; *) m=$((m - o)) ;; esac
+	m=$(((m + 1440) % 1440))
+	printf 'times in %s (UTC%s:%s) · %s here = %02d:%02d UTC · csw ls --utc for UTC\n' \
+		"$name" "${off%??}" "${off#???}" "$hm" $((m / 60)) $((m % 60))
 }
 
 # claude-local = Claude Code on a local Ollama model (`local-llm code`, a separate tool from the
@@ -440,7 +520,13 @@ local_start() {
 	for a in $ACCOUNTS; do [ ! -e "$ROOT/$a/$LOCAL_MARK" ] || return 0; done # its own row says it
 	[ -d "$CACHE" ] || mkdir -p "$CACHE"
 	LOCAL_OUT=$CACHE/local-llm.txt
-	local-llm status --code >"$LOCAL_OUT" 2>/dev/null </dev/null &
+	# a probe costs a round trip to Ollama (seconds when it is off): an answer is reused for TTL seconds, like a usage
+	# reading; "nothing reachable" (an empty file) is asked again each time, so a model that comes up shows at once
+	if [ "$TTL" -gt 0 ] && [ -s "$LOCAL_OUT" ] && a=$(mtime "$LOCAL_OUT") && [ $(($(date +%s) - a)) -lt "$TTL" ]; then
+		return 0
+	fi
+	# || : because set -e would end this group at a failed probe, before the (empty) answer is saved
+	{ local-llm status --code >"$LOCAL_OUT.$$" 2>/dev/null </dev/null || :; mv -f "$LOCAL_OUT.$$" "$LOCAL_OUT"; } &
 }
 
 local_line() {
@@ -532,7 +618,7 @@ best() { # print the logged-in account with the lowest 5h use (ties: lowest 7d),
 
 # --- commands ----------------------------------------------------------------
 cmd_run() {
-	local cur th u b
+	local cur th u b a o m
 	load_current
 	if [ -z "$CUR" ]; then
 		warn "no accounts yet (csw add NAME); starting plain Claude"
@@ -543,10 +629,18 @@ cmd_run() {
 		if has jq && { has curl || has wget; }; then
 			cur=$CUR
 			read -r th <"$STATE/auto" || true
-			fetch_all
+			# only the current account's reading decides whether to switch: one request at most, not one per account
+			fetch_stale "$TTL" "$cur"
 			u=$(jq -r '.five_hour.utilization // 0 | floor' "$CACHE/$cur.json" 2>/dev/null) || u=0
 			if [ "${u:-0}" -ge "${th:-101}" ]; then
-				fetch_all force
+				# then the others, at most 30 s old (the endpoint rate-limits; the current one was just read)
+				load_accounts
+				o=
+				for a in $ACCOUNTS; do [ "$a" = "$cur" ] || o="$o $a"; done
+				m=$TTL
+				[ "$m" -le 30 ] || m=30
+				# shellcheck disable=SC2086 # a word list on purpose (names never contain spaces)
+				fetch_stale "$m" $o
 				b=$(best)
 				if [ -n "$b" ] && [ "$b" != "$cur" ]; then
 					warn "$cur is at $u% (>= $th%), switching to $b"
@@ -586,14 +680,17 @@ cmd_pick() {
 			--prompt='account> ' --info=hidden \
 			--header="enter: use · ctrl-o: use + start claude · local: start claude-local · ctrl-b: best · ctrl-r: refresh · esc: quit
 $(tz_note)" \
-			--bind "ctrl-r:reload(CSW_TTL=0 '$me' ls --color)" \
-			--bind "ctrl-b:execute-silent('$me' best)+reload('$me' ls --color)" \
+			--bind "ctrl-r:reload(CSW_TTL=0 CSW_FOOTER=0 '$me' ls --color)" \
+			--bind "ctrl-b:execute-silent('$me' best)+reload(CSW_FOOTER=0 '$me' ls --color)" \
 			--expect=enter,ctrl-o) || return 0
 		key=${out%%
 *}
 		a=$(printf '%s\n' "$out" | sed -n '2{s/\x1b\[[0-9;]*m//g;p;}' | awk '{ print ($1 == "*") ? $2 : $1 }')
 		[ -n "$a" ] || return 0
 		pick_local "$a"
+		# only an account row can be picked (not a footer line or anything else the list shows)
+		case $a in *[!A-Za-z0-9_-]*) return 0 ;; esac
+		[ -d "$ROOT/$a" ] || return 0
 		set_current "$a"
 		echo "csw: now using $a"
 		if [ "$key" = ctrl-o ]; then cmd_run; fi
@@ -687,7 +784,13 @@ cmd_doctor() {
 		[ "$s" = yes ] || { echo "  PROBLEM  $a does not share: $UNSHARED (csw relink)"; bad=1; }
 		[ "$l" != NO ] || [ "$os" != Darwin ] ||
 			echo "  note     $a: on macOS Claude Code keeps logins in the Keychain unless it falls back to $a/.credentials.json, the only place csw can read"
+		# what relink could not merge (it clashed with the shared copy); a merged prompt history is expected there
+		for f in "$ROOT/$a/.unshared"/*; do
+			[ -e "$f" ] || continue
+			case ${f##*/} in history.jsonl.*) ;; *) echo "  note     $a kept aside (clashed with the shared copy): $f" ;; esac
+		done
 	done
+	[ ! -d "$STATE/removed" ] || echo "  note     files kept from removed accounts: $STATE/removed"
 	# a `claude` function copied from an older `csw init` misses newer checks: compare each copy with this version's
 	for f in "${XDG_CONFIG_HOME:-$HOME/.config}/fish/functions/claude.fish" \
 		"${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/csw.fish" "${ZDOTDIR:-$HOME}/.zshrc" "$HOME/.bashrc" \
@@ -698,7 +801,9 @@ cmd_doctor() {
 		[ -z "$c" ] || [ "$c" = "$(cmd_init "$s")" ] ||
 			{ echo "  PROBLEM  $f has an older claude function: replace it with the output of csw init $s"; bad=1; }
 	done
-	if [ -n "$(find "$ROOT" "$STATE" "$CACHE" -type f -perm /077 2>/dev/null | head -n 1)" ]; then
+	# -perm /077 is GNU only (BSD and macOS find reject it): any group or other bit, spelled the portable way
+	if [ -n "$(find "$ROOT" "$STATE" "$CACHE" -type f \( -perm -040 -o -perm -020 -o -perm -010 -o -perm -004 -o \
+		-perm -002 -o -perm -001 \) 2>/dev/null | head -n 1)" ]; then
 		echo "  PROBLEM  some csw files are readable by others: chmod -R go-rwx $ROOT $STATE $CACHE"
 		bad=1
 	fi
@@ -723,7 +828,8 @@ main() {
 		fetch_all
 		case " $* " in *' --color '*) table color ;; *) if [ -t 1 ]; then table color; else table; fi ;; esac
 		local_line
-		tz_note
+		# the picker's reloads leave the footer out: its header already says it, and a list row would be pickable
+		[ "${CSW_FOOTER-1}" = 0 ] || tz_note
 		;;
 	watch)
 		need_net
@@ -808,9 +914,20 @@ main() {
 		printf 'Forget account %s (its login on this machine; shared history stays)? Type the name: ' "$2"
 		read -r ans || ans=''
 		[ "$ans" = "$2" ] || die "cancelled"
+		# what relink kept aside is the account's own data (conversations that clashed, settings): never deleted here
+		for b in "$d/.unshared"/*; do
+			[ -e "$b" ] || continue
+			mkdir -p "$STATE/removed"
+			b=$STATE/removed/$2.$(date +%Y%m%d-%H%M%S)
+			mv "$d/.unshared" "$b"
+			echo "csw: kept $2's set-aside files in $b"
+			break
+		done
+		# the saved choice, not load_current's fallback (which never names an account that is gone)
+		ans=
+		[ ! -r "$STATE/current" ] || read -r ans <"$STATE/current" || true
 		rm -rf "$d" "$d.lock" "$CACHE/$2.json"
-		load_current
-		[ "$CUR" != "$2" ] || rm -f "$STATE/current"
+		[ "$ans" != "$2" ] || rm -f "$STATE/current"
 		echo "csw: forgot $2"
 		;;
 	relink)
