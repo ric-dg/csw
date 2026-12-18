@@ -609,7 +609,8 @@ function Show-LocalLine($p) {
 		$out = $p.StandardOutput.ReadToEnd().Trim()
 		$p.WaitForExit()
 		Ensure-Dir $CACHE
-		Write-Reading (Join-Path $CACHE 'local-llm.txt') "$out`n"
+		# no answer is saved as an empty file, which is asked again next time (only an answer is reused)
+		Write-Reading (Join-Path $CACHE 'local-llm.txt') $(if ($out) { "$out`n" } else { '' })
 	}
 	$dot = [string][char]0x00B7
 	if ($out -match '^(\S+) @ (?:\w+://)?(\S+)$') { '  {0,-10} {1} @ {2} {3} no usage limits {3} claude-local' -f 'local', $Matches[1], $Matches[2], $dot }
