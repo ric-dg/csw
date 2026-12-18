@@ -13,6 +13,27 @@ versions follow [Semantic Versioning](https://semver.org/).
   rights or Developer Mode are needed. `csw init pwsh|cmd` prints the `claude` function
   or doskey macro. Tests: `tests/run.ps1`.
 - Releases now also carry `csw.ps1`, `csw.cmd`, `install.ps1` and `csw-windows.sha256`.
+- Local-model accounts: `csw add NAME --local [URLS]` runs Claude Code on Ollama through
+  `local-llm code`, with the same shared history, no login and no usage limits; `csw ls`
+  shows the model that answers. `csw local NAME [URLS|--auto]` shows or changes its
+  servers (comma-separated `http(s)://host[:port]`, checked).
+- `csw doctor` names every shared item an account does not link, and reports a `claude`
+  function copied from an older `csw init` (in `.bashrc`, `.zshrc`, `.profile`, `.shrc`
+  or fish's `functions/claude.fish` / `conf.d/csw.fish`).
+- CI also runs the test suite on macOS (BSD userland).
+
+### Fixed
+- The prompt history (`history.jsonl`: up-arrow and ctrl-r in Claude Code) was not shared
+  when `~/.claude` had none yet: each account then kept its own. csw now creates the shared
+  file, and `csw relink` or the next `csw run` merges each account's own copy into it (time
+  order, exact duplicates once) and keeps that copy under `.unshared/`. The `claude`
+  function from `csw init` hands an account with an unshared history to `csw run`, which
+  re-links it: re-run `csw init` (or the installer) to get that check.
+- The installer took any mention of `claude-accounts` (a comment, a `claude-NAME`
+  function) for an existing csw setup and then never offered the `claude` function. Only a
+  `csw init` call, its output, or a definition of `claude` itself counts now.
+- Tests: hermetic against the caller's `CLAUDE_CONFIG_DIR` and `LOCAL_LLM_*`, and
+  portable to BSD `stat`.
 ## [0.2.0] - 2026-11-13
 
 ### Added
