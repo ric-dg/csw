@@ -123,7 +123,8 @@ function Get-Unshared($dir) { # shared items that are missing or no longer share
 	$bad = @()
 	foreach ($n in $SHARE_DIRS) { if (-not (Test-Linked $dir $n $true)) { $bad += $n } }
 	foreach ($n in $SHARE_FILES) {
-		if ([IO.File]::Exists((Join-Path $SHARED $n)) -and -not (Test-Linked $dir $n $false)) { $bad += $n }
+		# the history must always be linked (Link-Account makes it); the other files only when the shared copy exists
+		if (($n -eq 'history.jsonl' -or [IO.File]::Exists((Join-Path $SHARED $n))) -and -not (Test-Linked $dir $n $false)) { $bad += $n }
 	}
 	$bad
 }

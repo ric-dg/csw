@@ -97,6 +97,12 @@ run_suite() { # run_suite SHELL CLIENT: runs in a subshell; prints its own count
 	check "relink links the merged history" [ "$(readlink "$R/y/history.jsonl")" = "$W/shared/history.jsonl" ]
 	check "relink keeps the account's own copy under .unshared" sh -c 'ls "$0"/.unshared/history.jsonl.*' "$R/y"
 	check "doctor: nothing unshared after relink" fails_text "$(HOME=$W/home c doctor 2>&1)" 'does not share'
+	# the case older csw left behind: no shared history at all, an own copy in the account
+	mv "$W/shared/history.jsonl" "$W/history.keep" && rm "$R/z/history.jsonl" && : >"$R/z/history.jsonl"
+	check "doctor names an own history when the shared dir has none" has_text "$(HOME=$W/home c doctor 2>&1)" 'PROBLEM  z does not share: history.jsonl'
+	c relink >/dev/null
+	check "relink creates the shared history and links it" [ "$(readlink "$R/z/history.jsonl")" = "$W/shared/history.jsonl" ]
+	mv -f "$W/history.keep" "$W/shared/history.jsonl"
 	# a claude function copied from an older csw init is reported; the current one is not
 	c init sh | sed 's/command claude/command  claude/' >"$W/home/.bashrc"
 	check "doctor reports an older claude function" has_text "$(HOME=$W/home c doctor 2>&1)" 'bashrc has an older claude function'
