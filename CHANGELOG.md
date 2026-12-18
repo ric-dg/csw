@@ -5,6 +5,42 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- Linking an account that already has its own `projects` (or `todos`, `plans`, ...) folder
+  merges it into the shared one, so its conversations show up in every account. Before,
+  the folder was set aside under `.unshared/` and its sessions disappeared from `/resume`.
+  Nothing is overwritten. An identical file is dropped. A clashing one is kept aside and
+  named in a warning and in `csw doctor`.
+- `csw rm` no longer deletes what was set aside: it moves `.unshared/` to
+  `~/.local/state/claude-accounts/removed/NAME.DATE`. Removing the current account
+  clears the current choice (sh).
+- A token reply without a usable token (empty, or an error with HTTP 2xx) is never saved
+  as the login (sh). If saving fails after the server rotated the refresh token, the reply
+  is kept in the account folder, and a warning says where.
+- Merging an account's own prompt history takes Claude Code's history lock and redoes the
+  merge if the file grew meanwhile, so a running session's prompt is not lost. A
+  symlinked `~/.claude/history.jsonl` is written through, not replaced.
+- `csw doctor`'s check for files others can read works on macOS and BSD. `find -perm /077`
+  is GNU only, and the error was hidden.
+- A link that points somewhere other than the shared copy, or nowhere, no longer counts
+  as shared. `csw doctor` reports it and `csw relink` repoints it.
+- The picker's footer line can no longer be picked as an account after a reload.
+- Readings are written to a temp file and renamed, so two `csw ls` at once never read
+  half of one. Temp files a killed csw left (they hold tokens) are cleaned up.
+- Windows: the `claude` function's fast path also checks that the prompt history is
+  shared, as sh and fish do.
+
+### Changed
+- Auto-switch asks only the current account's usage on start (one request, not one per
+  account). It asks the others only when switching, reusing readings under 30 s old.
+  Before, every account was asked twice.
+- `csw ls` reuses the local model's answer (`local-llm status`) for the reading TTL
+  instead of probing Ollama each time: about 330 ms faster per `ls` when local-llm is
+  installed. "Nothing reachable" is not reused.
+- The `ls` footer works out the UTC time from the local time and offset: one `date` call,
+  not two.
+- `tools/bench.py` times the hot paths against the test fakes.
+
 ## [0.3.0] - 2026-12-18
 
 ### Added

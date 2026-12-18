@@ -112,11 +112,51 @@ function Remove-Link($p) { # remove only the link, never what it points at
 function Test-Linked($dir, $name, $isDir) {
 	$p = Join-Path $dir $name
 	try { $at = [IO.File]::GetAttributes($p) } catch { return $false }
-	if ($at -band [IO.FileAttributes]::ReparsePoint) { return $true }
+	if ($at -band [IO.FileAttributes]::ReparsePoint) { # it counts only when it reaches the shared copy, not a stray target
+		$t = Get-LinkTarget $p
+		return (-not $t -or [IO.Path]::GetFullPath($t).TrimEnd('\') -eq [IO.Path]::GetFullPath((Join-Path $SHARED $name)).TrimEnd('\'))
+	}
 	if ($isDir) { return $false }
 	$a = New-Object IO.FileInfo($p)
 	$b = New-Object IO.FileInfo((Join-Path $SHARED $name))
 	($b.Exists -and $a.Length -eq $b.Length -and $a.LastWriteTimeUtc -eq $b.LastWriteTimeUtc)
+}
+
+function Get-LinkTarget($p) { # a junction's or symlink's target: .NET 6+ property (no cmdlet), else Get-Item's
+	$i = New-Object IO.FileInfo($p)
+	if ($i.PSObject.Properties['LinkTarget']) { return [string]$i.LinkTarget }
+	[string]@((Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue).Target)[0]
+}
+
+function Test-SameFile($a, $b) { # same bytes (no Get-FileHash: its module may not load, see Get-DirAcl)
+	$x = New-Object IO.FileInfo($a)
+	$y = New-Object IO.FileInfo($b)
+	if (-not $y.Exists -or $x.Length -ne $y.Length) { return $false }
+	$h = [Security.Cryptography.SHA256]::Create()
+	[BitConverter]::ToString($h.ComputeHash([IO.File]::ReadAllBytes($a))) -eq [BitConverter]::ToString($h.ComputeHash([IO.File]::ReadAllBytes($b)))
+}
+
+# move $src's entries into $dst without overwriting anything: folders merge (projects\ holds one folder per working
+# directory, sessions inside are UUID-named), an identical file is dropped, a clashing one stays in $src
+function Merge-Into($src, $dst) {
+	foreach ($e in @(Get-ChildItem -LiteralPath $src -Force)) {
+		$t = Join-Path $dst $e.Name
+		$there = Get-Item -LiteralPath $t -Force -ErrorAction SilentlyContinue
+		$isLink = [bool]($e.Attributes -band [IO.FileAttributes]::ReparsePoint)
+		if (-not $there) { Move-Item -LiteralPath $e.FullName -Destination $t }
+		elseif ($e.PSIsContainer -and -not $isLink -and $there.PSIsContainer) {
+			Merge-Into $e.FullName $t
+			if (@(Get-ChildItem -LiteralPath $e.FullName -Force).Count -eq 0) { [IO.Directory]::Delete($e.FullName, $false) }
+		} elseif (-not $e.PSIsContainer -and -not $there.PSIsContainer -and (Test-SameFile $e.FullName $t)) { [IO.File]::Delete($e.FullName) }
+	}
+}
+
+function Set-Aside($dir, $name) { # keep what could not be shared under $dir\.unshared, dated
+	$u = Join-Path $dir '.unshared'
+	Ensure-Dir $u
+	Move-Item -LiteralPath (Join-Path $dir $name) -Destination (Join-Path $u ("$name." + (Get-Date -Format 'yyyyMMdd-HHmmss')))
+	# a merged prompt history is expected there; anything else is worth a look
+	if ($name -ne 'history.jsonl') { Warn "$(Split-Path $dir -Leaf)\$name clashed with the shared copy: kept in $u (csw doctor lists it)" }
 }
 
 function Get-Unshared($dir) { # shared items that are missing or no longer shared in account dir $dir
@@ -129,16 +169,21 @@ function Get-Unshared($dir) { # shared items that are missing or no longer share
 	$bad
 }
 
-function Share($dir, $name) { # point item $name of account dir $dir at the shared copy
+# point item $name of account dir $dir at the shared copy. An account's own folder (a former standalone config dir,
+# or Claude Code run before csw linked it) is merged in first, so its conversations stay listed in every account;
+# only what clashes is kept aside, under .unshared (csw doctor lists it, csw rm keeps it)
+function Share($dir, $name) {
 	$p = Join-Path $dir $name
 	if (Test-Linked $dir $name ($SHARE_DIRS -contains $name)) { return }
-	if (Test-IsLink $p) { Remove-Link $p } # a stale hard link: drop it, relink below
-	if (Test-Path -LiteralPath $p) { # a real item: keep it under .unshared
-		$u = Join-Path $dir '.unshared'
-		Ensure-Dir $u
-		Move-Item -LiteralPath $p -Destination (Join-Path $u ("$name." + (Get-Date -Format 'yyyyMMdd-HHmmss')))
-	}
+	if (Test-IsLink $p) { Remove-Link $p } # a stale hard link or a stray junction: drop it, relink below
 	$target = Join-Path $SHARED $name
+	$it = Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
+	if ($it -and $it.PSIsContainer -and [IO.Directory]::Exists($target)) {
+		Merge-Into $p $target
+		if (@(Get-ChildItem -LiteralPath $p -Force).Count -eq 0) { [IO.Directory]::Delete($p, $false) } else { Set-Aside $dir $name }
+	} elseif ($it -and -not $it.PSIsContainer -and [IO.File]::Exists($target) -and (Test-SameFile $p $target)) {
+		[IO.File]::Delete($p)
+	} elseif ($it) { Set-Aside $dir $name }
 	if (Test-Path -LiteralPath $target -PathType Container) {
 		New-Item -ItemType Junction -Path $p -Value $target | Out-Null
 	} else {
@@ -176,9 +221,14 @@ function Ensure-Root { # the accounts folder holds logins: only you, SYSTEM and 
 
 # add an account's own prompt history (older csw made one when ~/.claude had none) to the shared one: lines
 # kept as they are, exact duplicates dropped, stable sort by "timestamp". Rewritten in place, not replaced: other
-# accounts may share it through hard links, which a new file would leave on the old copy
+# accounts may share it through hard links, which a new file would leave on the old copy. Under the lock Claude
+# Code's proper-lockfile takes (<file>.lock), so a running session's prompt is not lost meanwhile.
 function Merge-History($p) {
 	$h = Join-Path $SHARED 'history.jsonl'
+	if (-not (Lock-Dir "$h.lock")) { throw 'the shared prompt history stays locked' }
+	try { Merge-HistoryLocked $h $p } finally { Unlock-Dir "$h.lock" }
+}
+function Merge-HistoryLocked($h, $p) {
 	$seen = New-Object 'Collections.Generic.HashSet[string]'
 	$i = 0
 	$rows = foreach ($l in @([IO.File]::ReadAllLines($h)) + @([IO.File]::ReadAllLines($p))) {
@@ -311,7 +361,7 @@ function Invoke-Refresh($a) {
 			$j = Read-Json $c
 			$body = @{ grant_type = 'refresh_token'; refresh_token = $j.claudeAiOauth.refreshToken; client_id = $CLIENT_ID } | ConvertTo-Json -Compress
 			$r = ConvertFrom-JsonText (Receive-Response ((Get-Http).SendAsync((New-Request $TOKEN_URL @{} $body))))
-			if (-not $r.access_token) { throw 'no access_token' }
+			if (-not ($r.access_token -is [string]) -or -not $r.access_token -or $null -eq $r.expires_in) { throw 'no access_token' }
 			# tokens are assigned to properties, never passed as cmdlet parameters (Module Logging would record them)
 			$o = $j.claudeAiOauth
 			Set-Prop $o 'accessToken' ([string]$r.access_token)
@@ -333,19 +383,25 @@ function Invoke-Refresh($a) {
 }
 
 # --- usage -------------------------------------------------------------------
-function Write-Err($file, $msg) { Write-Text $file ((@{ error = $msg } | ConvertTo-Json -Compress) + "`n") }
+# a reading is written to a temp file and swapped in, so a concurrent ls (watch, a picker reload) never reads half of one
+function Write-Reading($file, $text) {
+	$tmp = "$file.$PID.tmp"
+	Write-Text $tmp $text
+	if ([IO.File]::Exists($file)) { [IO.File]::Replace($tmp, $file, [NullString]::Value) } else { [IO.File]::Move($tmp, $file) }
+}
+function Write-Err($file, $msg) { Write-Reading $file ((@{ error = $msg } | ConvertTo-Json -Compress) + "`n") }
 
-# Refetch readings that are missing or older than $TTL (all of them with $force), the
-# requests in parallel. Refreshing a login happens first, one account at a time.
-function Update-Readings([switch]$force) {
-	$all = Get-Accounts
+# Refetch the readings (of every account, or of -Only's) that are missing or older than -MaxAge seconds (default
+# $TTL; all of them when <= 0), the requests in parallel. Refreshing a login happens first, one account at a time.
+function Update-Readings([string[]]$Only, $MaxAge = $TTL) {
+	$all = if ($PSBoundParameters.ContainsKey('Only')) { @($Only | Where-Object { $_ }) } else { Get-Accounts }
 	if ($all.Count -eq 0) { return }
 	Ensure-Dir $CACHE
 	$pending = @{}
 	foreach ($a in $all) {
 		$out = Join-Path $CACHE "$a.json"
-		if (-not $force -and $TTL -gt 0 -and (Test-Path -LiteralPath $out) -and (Get-Item -LiteralPath $out).Length -gt 0 -and
-			((Get-Date) - (Get-Item -LiteralPath $out).LastWriteTime).TotalSeconds -lt $TTL) { continue }
+		$fi = New-Object IO.FileInfo($out)
+		if ($MaxAge -gt 0 -and $fi.Exists -and $fi.Length -gt 0 -and ([DateTime]::UtcNow - $fi.LastWriteTimeUtc).TotalSeconds -lt $MaxAge) { continue }
 		if (Test-LocalAccount $a) { Write-LocalJson $out $a; continue }
 		$c = Join-Path (Join-Path $ROOT $a) '.credentials.json'
 		if (-not (Test-Path -LiteralPath $c) -or (Get-Item -LiteralPath $c).Length -eq 0) { Write-Err $out "not logged in (csw login $a)"; continue }
@@ -363,7 +419,7 @@ function Update-Readings([switch]$force) {
 		try {
 			$text = Receive-Response $pending[$a]
 			$null = $text | ConvertFrom-Json # must be JSON
-			Write-Text $out $text
+			Write-Reading $out $text
 		} catch { Write-Err $out 'usage unavailable (network or rate limit)' }
 	}
 }
@@ -527,6 +583,12 @@ function Start-LocalStatus {
 	$c = Get-Command local-llm.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 	if (-not $c) { return $null }
 	$script:LocalCmd = $c.Source
+	# a probe costs a round trip to Ollama (seconds when it is off): an answer is reused for TTL seconds, like a usage
+	# reading; "nothing reachable" (an empty file) is asked again each time, so a model that comes up shows at once
+	$f = New-Object IO.FileInfo((Join-Path $CACHE 'local-llm.txt'))
+	if ($TTL -gt 0 -and $f.Exists -and $f.Length -gt 0 -and ([DateTime]::UtcNow - $f.LastWriteTimeUtc).TotalSeconds -lt $TTL) {
+		return @{ Cached = [IO.File]::ReadAllText($f.FullName).Trim() }
+	}
 	New-LocalStatus $c.Source
 }
 
@@ -543,8 +605,12 @@ function New-LocalStatus($cmdPath, $hosts) {
 
 function Show-LocalLine($p) {
 	if (-not $p) { return }
-	$out = $p.StandardOutput.ReadToEnd().Trim()
-	$p.WaitForExit()
+	if ($p -is [hashtable]) { $out = $p.Cached } else {
+		$out = $p.StandardOutput.ReadToEnd().Trim()
+		$p.WaitForExit()
+		Ensure-Dir $CACHE
+		Write-Reading (Join-Path $CACHE 'local-llm.txt') "$out`n"
+	}
 	$dot = [string][char]0x00B7
 	if ($out -match '^(\S+) @ (?:\w+://)?(\S+)$') { '  {0,-10} {1} @ {2} {3} no usage limits {3} claude-local' -f 'local', $Matches[1], $Matches[2], $dot }
 	else { '  {0,-10} {1}' -f 'local', 'no local model reachable (Ollama not running?)' }
@@ -589,11 +655,13 @@ function Cmd-Run($arguments) {
 		$th = 101
 		$t = Read-Line1 $autoFile
 		if ($t -match '^\d+$') { $th = [int]$t }
-		Update-Readings
+		# only the current account's reading decides whether to switch: one request at most, not one per account
+		Update-Readings -Only $cur
 		$j = Read-Json (Join-Path $CACHE "$cur.json")
 		$u = if ($j -and $null -ne $j.five_hour.utilization) { [math]::Floor([double]$j.five_hour.utilization) } else { 0 }
 		if ($u -ge $th) {
-			Update-Readings -force
+			# then the others, at most 30 s old (the endpoint rate-limits; the current one was just read)
+			Update-Readings -Only @(Get-Accounts | Where-Object { $_ -ne $cur }) -MaxAge ([math]::Min($TTL, 30))
 			$b = Get-Best
 			if ($b -and $b -ne $cur) {
 				Warn "$cur is at $u% (>= $th%), switching to $b"
@@ -631,8 +699,9 @@ function Cmd-Pick {
 		$fz = @('--ansi', '--header-lines=1', '--no-sort', '--layout=reverse', '--height=60%', '--prompt=account> ', '--info=hidden', "--header=$hdr", '--expect=enter,ctrl-o')
 		if ($me) {
 			$u = if ($UTC) { ' --utc' } else { '' }
-			$fz += "--bind=ctrl-r:reload(set CSW_TTL=0&& `"$me`" ls --color$u)"
-			$fz += "--bind=ctrl-b:execute-silent(`"$me`" best)+reload(`"$me`" ls --color$u)"
+			# reloads leave the footer out: the header already says it, and a list row would be pickable
+			$fz += "--bind=ctrl-r:reload(set CSW_TTL=0&& set CSW_FOOTER=0&& `"$me`" ls --color$u)"
+			$fz += "--bind=ctrl-b:execute-silent(`"$me`" best)+reload(set CSW_FOOTER=0&& `"$me`" ls --color$u)"
 		}
 		$out = @(& { Show-Table $true; Show-LocalLine $lp } | & fzf @fz)
 		if ($out.Count -lt 2) { return }
@@ -641,6 +710,8 @@ function Cmd-Pick {
 		$a = if ($a[0] -eq '*') { $a[1] } else { $a[0] }
 		if (-not $a) { return }
 		Select-Local $a
+		# only an account row can be picked (not a footer line or anything else the list shows)
+		if ($a -notmatch '^[A-Za-z0-9_-]+$' -or -not (Test-Path -LiteralPath (Join-Path $ROOT $a) -PathType Container)) { return }
 		Set-Current $a
 		Write-Output "csw: now using $a"
 		if ($key -eq 'ctrl-o') { Cmd-Run @() }
@@ -673,7 +744,10 @@ function claude {
 	$a = ''
 	if (-not (Test-Path (Join-Path $s 'auto')) -and (Test-Path (Join-Path $s 'current'))) { $a = "$(Get-Content (Join-Path $s 'current') -TotalCount 1)".Trim() }
 	$p = if ($a -match '^[A-Za-z0-9_-]+$') { Get-Item (Join-Path $r "$a\projects") -Force -ErrorAction SilentlyContinue }
-	if ($p -and ($p.Attributes -band [IO.FileAttributes]::ReparsePoint) -and -not (Test-Path (Join-Path $r "$a\.csw-local"))) {
+	$h = if ($p) { Get-Item (Join-Path $r "$a\history.jsonl") -Force -ErrorAction SilentlyContinue }
+	# projects is a junction; the history a symlink, or a hard link (the fallback without symlink rights)
+	if ($p -and ($p.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $h -and (($h.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $h.LinkType -eq 'HardLink') -and
+		-not (Test-Path (Join-Path $r "$a\.csw-local"))) {
 		$exe = (Get-Command claude -CommandType Application, ExternalScript -ErrorAction Stop | Select-Object -First 1).Source
 		$old = $env:CLAUDE_CONFIG_DIR
 		$env:CLAUDE_CONFIG_DIR = Join-Path $r $a
@@ -717,7 +791,12 @@ function Cmd-Doctor {
 		$cred = (Test-Path -LiteralPath (Join-Path $d '.credentials.json')) -and (Get-Item -LiteralPath (Join-Path $d '.credentials.json')).Length -gt 0
 		$un = @(Get-Unshared $d)
 		'  {0,-10} login:{1,-5} shared:{2,-4}{3}{4}' -f $a, $(if (Test-LocalAccount $a) { 'local' } elseif ($cred) { 'yes' } else { 'NO' }), $(if ($un.Count -eq 0) { 'yes' } else { 'NO' }), $(if ($a -eq $cur) { '  (current)' }), $(if ($un.Count) { "  not shared: $($un -join ' ') (csw relink)" })
+		# what relink could not merge (it clashed with the shared copy); a merged prompt history is expected there
+		foreach ($k in @(Get-ChildItem -LiteralPath (Join-Path $d '.unshared') -Force -ErrorAction SilentlyContinue)) {
+			if ($k.Name -notlike 'history.jsonl.*') { "  note     $a kept aside (clashed with the shared copy): $($k.FullName)" }
+		}
 	}
+	if (Test-Path -LiteralPath (Join-Path $STATE 'removed')) { "  note     files kept from removed accounts: $(Join-Path $STATE 'removed')" }
 	# a `claude` function copied from an older `csw init pwsh` misses newer checks: compare each copy with this version's
 	$want = (@((Cmd-Init 'pwsh') -split "\r?\n") -join "`n").TrimEnd()
 	$files = @()
@@ -786,7 +865,7 @@ function Main($argv) {
 			Update-Readings
 			Show-Table ($rest -contains '--color' -or -not [Console]::IsOutputRedirected)
 			Show-LocalLine $lp
-			Get-TzNote
+			if ($env:CSW_FOOTER -ne '0') { Get-TzNote } # the picker's reloads leave it out
 		}
 		'watch' {
 			$sec = $TTL
@@ -872,6 +951,14 @@ function Main($argv) {
 			$ans = [Console]::In.ReadLine()
 			if ($ans -ne $n) { Die 'cancelled' }
 			$was = Get-Current
+			# what relink kept aside is the account's own data (conversations that clashed, settings): never deleted here
+			$u = Join-Path (Join-Path $ROOT $n) '.unshared'
+			if (@(Get-ChildItem -LiteralPath $u -Force -ErrorAction SilentlyContinue).Count) {
+				$k = Join-Path (Join-Path $STATE 'removed') ("$n." + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+				Ensure-Dir (Split-Path $k)
+				Move-Item -LiteralPath $u -Destination $k
+				"csw: kept $n's set-aside files in $k"
+			}
 			Remove-Account $n
 			if ($was -eq $n) { Remove-Item -LiteralPath (Join-Path $STATE 'current') -Force -ErrorAction SilentlyContinue }
 			"csw: forgot $n"

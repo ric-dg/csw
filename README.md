@@ -153,6 +153,17 @@ well-defined work and keep the judgment calls for a Claude account.
 
 - `csw run` sets `CLAUDE_CONFIG_DIR` to the current account's folder and `exec`s
   `claude`.
+- **Every session in every account:** each account's `projects` links to the shared one, so
+  `/resume` in any account lists every conversation (press ctrl+a there to see other
+  folders' too). This holds across organizations. A folder an account already had (a
+  former standalone config dir, say) is merged into the shared one when csw links it.
+  Nothing is overwritten. A session that clashes with a shared one is kept under the
+  account's `.unshared/`; `csw doctor` lists it and `csw rm` moves it to
+  `~/.local/state/claude-accounts/removed/` instead of deleting it.
+- **Per account, on purpose:** `.claude.json` holds the login state, so trusted folders
+  and user-level MCP servers are per account. Claude Code never remembers trust for your
+  home folder ("Yes lasts for this session only"), whatever the account; start `claude`
+  in a project folder and each account asks once.
 - **Usage:** `GET https://api.anthropic.com/api/oauth/usage` with the account's access
   token (`anthropic-beta: oauth-2025-04-20`). All accounts are fetched in parallel.
 - **Refresh:** when a login is about to expire, csw takes the same directory locks
@@ -178,7 +189,8 @@ Your conversations in `~/.claude` are never touched.
 ```sh
 pwsh -NoProfile -File tests\run.ps1   # Windows port: pwsh 7 and Windows PowerShell 5.1 (no Pester needed)
 tests/run.sh                 # every scenario x {dash, bash, busybox ash} x {curl, GNU wget, BusyBox wget}
-shellcheck csw install.sh tests/run.sh tests/fakes/*
+shellcheck csw install.sh tests/*.sh tests/fakes/* tools/*.sh
+python3 -I tools/bench.py    # hot-path timings against the fakes; pass an older csw to compare
 ```
 
 The tests need no network and no real logins: `tests/fakes/` emulates curl, both

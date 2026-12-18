@@ -47,7 +47,10 @@ $listenerScript = {
 				Set-Content $f $n
 				$out = '{"access_token":"SECRET-fresh-' + $n + '","expires_in":28800,"refresh_token":"REFRESH-rotated","scope":"user:inference user:profile"}'
 			} else { $code = 400 }
+		} elseif ($path -eq '/token-empty') { $out = ''
+		} elseif ($path -eq '/token-notoken') { $out = '{"error":{"type":"overloaded_error"}}'
 		} elseif ($path -eq '/usage') {
+			Add-Content (Join-Path $dir 'usage-calls') 'u'
 			$tok = "$($rq.Headers['Authorization'])" -replace '^Bearer ', ''
 			if ($rq.Headers['anthropic-beta'] -ne 'oauth-2025-04-20' -or $tok -notmatch '^SECRET-' -or $tok -match 'fail') { $code = 500 }
 			else {
@@ -220,7 +223,15 @@ try {
 		$null = 'loc' | & $exe.Source -NoProfile -ExecutionPolicy Bypass -File $Csw rm loc 2>&1
 		Remove-Item -LiteralPath "$W\bin\local-llm.ps1"
 		[IO.File]::WriteAllText("$W\bin\local-llm.cmd", "@exit /b 3`r`n")
+		$env:CSW_TTL = '0' # the last answer is reused within TTL
 		Check 'ls says when no local model answers' (Has (C ls) '^  local      no local model reachable')
+		$env:CSW_TTL = $null
+		Check 'a failed probe is not reused: asked again on the next ls' (Has (C ls) '^  local      no local model reachable')
+		[IO.File]::WriteAllText("$W\bin\local-llm.cmd", "@echo off`r`necho probed>> `"%~dp0probes.txt`"`r`necho coder @ http://127.0.0.1:11434`r`n")
+		$null = C ls
+		$null = C ls
+		Check "the local model's answer is reused within TTL (one probe for two ls)" (@(Get-Content "$W\bin\probes.txt").Count -eq 1)
+		Check 'CSW_FOOTER=0 (picker reloads) leaves the footer out' (& { $env:CSW_FOOTER = '0'; $o = C ls; $env:CSW_FOOTER = $null; -not (Has $o '^times in') })
 		Remove-Item -LiteralPath "$W\bin\local-llm.cmd"
 		$env:CSW_LOCAL = '0'
 		$env:CSW_TTL = '99999'
@@ -251,6 +262,47 @@ try {
 		Check 'a stale lock is taken over and the login refreshed' ((Has $out 'x .*10%') -and ((Get-Content "$R\x\.credentials.json" -Raw) -match 'SECRET-fresh'))
 		$env:CSW_TTL = $null
 
+		# data safety: an account's own folders (a former standalone config dir) are merged into the shared ones
+		$null = C add m
+		[IO.Directory]::Delete("$R\m\projects", $false)
+		New-Item -ItemType Directory -Force -Path "$R\m\projects\C--p", "$R\m\projects\C--q", "$W\shared\projects\C--p" | Out-Null
+		[IO.File]::WriteAllText("$R\m\projects\C--p\aaaa.jsonl", 'own')
+		[IO.File]::WriteAllText("$R\m\projects\C--q\bbbb.jsonl", 'own-q')
+		[IO.File]::WriteAllText("$R\m\projects\C--p\same.jsonl", 'same'); [IO.File]::WriteAllText("$W\shared\projects\C--p\same.jsonl", 'same')
+		[IO.File]::WriteAllText("$R\m\projects\C--p\clash.jsonl", 'mine'); [IO.File]::WriteAllText("$W\shared\projects\C--p\clash.jsonl", 'theirs')
+		$out = C relink
+		Check 'relink merges an account''s own sessions into the shared folder' ((Get-Content "$W\shared\projects\C--p\aaaa.jsonl" -Raw) -eq 'own')
+		Check 'relink merges a whole project folder the shared one lacks' ((Get-Content "$W\shared\projects\C--q\bbbb.jsonl" -Raw) -eq 'own-q')
+		Check 'relink never overwrites a shared session' ((Get-Content "$W\shared\projects\C--p\clash.jsonl" -Raw) -eq 'theirs')
+		Check 'relink keeps a clashing session aside and says so' ((@(Get-ChildItem "$R\m\.unshared\projects.*\C--p\clash.jsonl").Count -eq 1) -and (Has $out 'clashed with the shared copy'))
+		Check 'relink links the merged folder' (((Get-Item "$R\m\projects" -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -and (Test-Path "$R\m\projects\canary.txt"))
+		Check 'doctor lists what was kept aside' (Has (C doctor) 'm kept aside .*projects\.')
+		# a junction that points somewhere else is not "shared"; relink points it at the shared copy
+		[IO.Directory]::Delete("$R\m\todos", $false)
+		New-Item -ItemType Directory -Force -Path "$W\elsewhere" | Out-Null
+		New-Item -ItemType Junction -Path "$R\m\todos" -Value "$W\elsewhere" | Out-Null
+		Check 'doctor: a stray junction does not count as shared' (Has (C doctor) 'm .*not shared: todos')
+		$null = C relink
+		Check 'relink repoints a stray junction' (@((Get-Item "$R\m\todos" -Force).Target)[0] -eq "$W\shared\todos")
+		# rm keeps what was kept aside, and forgets the account as the current one
+		$null = C use m
+		$null = 'm' | & $exe.Source -NoProfile -ExecutionPolicy Bypass -File $Csw rm m 2>&1
+		Check 'rm keeps an account''s set-aside files' (@(Get-ChildItem "$W\state\claude-accounts\removed\m.*\projects.*\C--p\clash.jsonl").Count -eq 1)
+		Check 'rm of the current account clears the choice' (-not (Test-Path "$W\state\claude-accounts\current"))
+		Check 'shared sessions survive rm' ((Get-Content "$W\shared\projects\C--p\aaaa.jsonl" -Raw) -eq 'own')
+		# refresh: a 2xx reply without a usable token is never saved as the login
+		foreach ($reply in 'empty', 'notoken') {
+			Creds "$R\z" 'SECRET-mid' 'REFRESH-z' -100
+			$env:CSW_TOKEN_URL = "http://127.0.0.1:$port/token-$reply"; $env:CSW_TTL = '0'
+			$out = C ls
+			$env:CSW_TOKEN_URL = "http://127.0.0.1:$port/token"; $env:CSW_TTL = $null
+			$cj = Get-Content "$R\z\.credentials.json" -Raw
+			Check "refresh: a $reply reply keeps the old login" (($cj -match '"refreshToken":"REFRESH-z"') -and ($cj -notmatch 'null'))
+			Check "refresh: a $reply reply says the login expired" (Has $out 'z .*login expired')
+		}
+		Creds "$R\z" 'SECRET-mid' 'REFRESH-z' 3600
+		Check 'no reading temp files left' (@(Get-ChildItem "$W\cache" -Recurse -Force -Filter '*.tmp').Count -eq 0)
+
 		# use, best, auto, run
 		$null = C use y
 		Check 'use switches the current account' ((Get-Content "$W\state\claude-accounts\current" -Raw).Trim() -eq 'y')
@@ -262,6 +314,13 @@ try {
 		$out = C run --continue
 		Check 'run starts claude in the current account dir' (Has $out ('dir=' + [regex]::Escape("$R\z") + ' '))
 		Check 'run passes arguments through' (Has $out 'args=--continue')
+		$null = C auto 95
+		$env:CSW_TTL = '0'
+		Remove-Item "$fakeDir\usage-calls" -ErrorAction SilentlyContinue
+		$null = C run
+		Check "auto under the threshold asks only the current account's usage" (@(Get-Content "$fakeDir\usage-calls").Count -eq 1)
+		$env:CSW_TTL = '99999'
+		$null = C use z
 		$null = C auto 30
 		Check 'auto shows its threshold' ((C auto) -match '30%')
 		$out = C run
