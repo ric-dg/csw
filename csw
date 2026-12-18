@@ -22,7 +22,7 @@
 #   csw rm NAME         forget an account (asks you to retype the name)
 #   csw relink          re-apply the shared links
 #   csw init sh|fish    print a fast `claude` function for your shell rc (see below)
-#   csw doctor          check dependencies, accounts and file permissions
+#   csw doctor          check dependencies, accounts, shared links, the claude function, permissions
 #   csw version         print the version
 #
 # How it works: each account is its own CLAUDE_CONFIG_DIR under
@@ -188,6 +188,25 @@ share() { # point item $2 of account dir $1 at the shared copy; real files go to
 	ln -s "$SHARED/$2" "$1/$2"
 }
 
+# merge_history FILE: add an account's own prompt history (older csw made one when ~/.claude had none) to the
+# shared one. Lines are kept byte for byte: exact duplicates dropped, then a stable sort by "timestamp", so up-arrow
+# and ctrl-r see one timeline. Written whole (temp + rename); the account's copy is then kept under .unshared/.
+merge_history() {
+	local h=$SHARED/history.jsonl t=$SHARED/history.jsonl.csw.$$
+	awk 'NF && !seen[$0]++ {
+		t = 0
+		if (match($0, /"timestamp": *[0-9]+/)) { t = substr($0, RSTART, RLENGTH); sub(/.*: */, "", t) }
+		printf "%s\t%d\t%s\n", t, NR, $0
+	}' "$h" "$1" | sort -t '	' -k1,1n -k2,2n | cut -f3- >"$t"
+	# a pipeline reports only its last command: an empty result for non-empty input means a step failed
+	if [ -s "$t" ] || { [ ! -s "$h" ] && [ ! -s "$1" ]; }; then
+		mv -f "$t" "$h"
+	else
+		rm -f "$t"
+		warn "could not merge $1 into $h: it stays under .unshared/"
+	fi
+}
+
 link() {
 	local d=$ROOT/$1 n
 	mkdir -p "$d"
@@ -196,9 +215,22 @@ link() {
 		[ -d "$SHARED/$n" ] || mkdir -p "$SHARED/$n"
 		share "$d" "$n"
 	done
+	# the prompt history is always shared: made when missing, or each account would start its own copy
+	[ -e "$SHARED/history.jsonl" ] || : >>"$SHARED/history.jsonl"
+	if [ -f "$d/history.jsonl" ] && [ ! -L "$d/history.jsonl" ]; then merge_history "$d/history.jsonl"; fi
 	for n in $SHARE_FILES; do
 		if [ -e "$SHARED/$n" ]; then share "$d" "$n"; fi
 	done
+}
+
+# unshared DIR: the shared items DIR does not link (space-separated) in UNSHARED; status 0 when there are none
+unshared() {
+	local n
+	UNSHARED=
+	for n in $SHARE_DIRS; do [ -L "$1/$n" ] || UNSHARED="$UNSHARED $n"; done
+	for n in $SHARE_FILES; do [ -L "$1/$n" ] || [ ! -e "$SHARED/$n" ] || UNSHARED="$UNSHARED $n"; done
+	UNSHARED=${UNSHARED# }
+	[ -z "$UNSHARED" ]
 }
 
 # --- HTTP --------------------------------------------------------------------
@@ -521,7 +553,8 @@ cmd_run() {
 			warn "auto-switch skipped: needs jq and curl or wget ($(install_hint jq curl))"
 		fi
 	fi
-	[ -L "$ROOT/$CUR/projects" ] || link "$CUR"
+	# two builtin tests: the account's conversations and prompt history are shared (link heals the rest)
+	[ -L "$ROOT/$CUR/projects" ] && [ -L "$ROOT/$CUR/history.jsonl" ] || link "$CUR"
 	if [ -e "$ROOT/$CUR/$LOCAL_MARK" ]; then # Claude Code on the local model, this account's (shared) folder
 		has local-llm || die "'$CUR' is a local account and needs local-llm (the claude-best-practices kit)"
 		local_hosts "$CUR"
@@ -588,7 +621,8 @@ claude() {
 	_csw_r=${XDG_DATA_HOME:-$HOME/.local/share}/claude-accounts
 	_csw_a=
 	[ -e "$_csw_s/auto" ] || { [ -r "$_csw_s/current" ] && read -r _csw_a <"$_csw_s/current"; }
-	if [ -n "$_csw_a" ] && [ -L "$_csw_r/$_csw_a/projects" ] && [ ! -e "$_csw_r/$_csw_a/.csw-local" ]; then
+	if [ -n "$_csw_a" ] && [ -L "$_csw_r/$_csw_a/projects" ] && [ -L "$_csw_r/$_csw_a/history.jsonl" ] &&
+		[ ! -e "$_csw_r/$_csw_a/.csw-local" ]; then
 		CLAUDE_CONFIG_DIR=$_csw_r/$_csw_a command claude "$@"
 	else
 		csw run "$@"
@@ -606,7 +640,7 @@ function claude --description 'Claude Code on the current csw account'
     if not test -e $s/auto; and test -r $s/current
         read a <$s/current # no -l: -l here would scope `a` to this if-block
     end
-    if test -n "$a"; and test -L $r/$a/projects; and not test -e $r/$a/.csw-local
+    if test -n "$a"; and test -L $r/$a/projects; and test -L $r/$a/history.jsonl; and not test -e $r/$a/.csw-local
         CLAUDE_CONFIG_DIR=$r/$a command claude $argv
     else
         csw run $argv
@@ -619,7 +653,7 @@ EOF
 }
 
 cmd_doctor() {
-	local c v bad=0 a
+	local c v bad=0 a f l s
 	echo "csw $CSW_VERSION"
 	for c in claude jq curl wget fzf; do
 		if has "$c"; then
@@ -642,10 +676,20 @@ cmd_doctor() {
 	echo "accounts in $ROOT:"
 	[ -n "$ACCOUNTS" ] || echo "  (none: csw add NAME)"
 	for a in $ACCOUNTS; do
-		printf '  %-10s login:%-5s shared:%-4s%s\n' "$a" \
-			"$(if [ -e "$ROOT/$a/$LOCAL_MARK" ]; then echo local; elif [ -s "$ROOT/$a/.credentials.json" ]; then echo yes; else echo NO; fi)" \
-			"$([ -L "$ROOT/$a/projects" ] && echo yes || echo NO)" \
-			"$([ "$a" = "$CUR" ] && echo '  (current)' || true)"
+		if [ -e "$ROOT/$a/$LOCAL_MARK" ]; then l=local; elif [ -s "$ROOT/$a/.credentials.json" ]; then l=yes; else l=NO; fi
+		if unshared "$ROOT/$a"; then s=yes; else s=NO; fi
+		printf '  %-10s login:%-5s shared:%-4s%s\n' "$a" "$l" "$s" "$([ "$a" = "$CUR" ] && echo '  (current)' || true)"
+		[ "$s" = yes ] || { echo "  PROBLEM  $a does not share: $UNSHARED (csw relink)"; bad=1; }
+	done
+	# a `claude` function copied from an older `csw init` misses newer checks: compare each copy with this version's
+	for f in "${XDG_CONFIG_HOME:-$HOME/.config}/fish/functions/claude.fish" \
+		"${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/csw.fish" "${ZDOTDIR:-$HOME}/.zshrc" "$HOME/.bashrc" \
+		"$HOME/.profile" "$HOME/.shrc"; do
+		[ -f "$f" ] || continue
+		case $f in *.fish) s=fish ;; *) s='sh' ;; esac
+		c=$(awk '/^# csw: `claude` uses the current account/ { p = 1 } p { print } p && /^(}|end)$/ { exit }' "$f")
+		[ -z "$c" ] || [ "$c" = "$(cmd_init "$s")" ] ||
+			{ echo "  PROBLEM  $f has an older claude function: replace it with the output of csw init $s"; bad=1; }
 	done
 	if [ -n "$(find "$ROOT" "$STATE" "$CACHE" -type f -perm /077 2>/dev/null | head -n 1)" ]; then
 		echo "  PROBLEM  some csw files are readable by others: chmod -R go-rwx $ROOT $STATE $CACHE"

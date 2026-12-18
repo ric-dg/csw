@@ -112,7 +112,7 @@ csw init fish | source       # in ~/.config/fish/config.fish
 | `csw rm NAME` | Forget an account (asks you to retype the name) |
 | `csw relink` | Re-apply the shared-history links |
 | `csw init sh\|fish` | Print the fast `claude` function for your shell |
-| `csw doctor` | Check dependencies (and jq's version), accounts and file permissions |
+| `csw doctor` | Check dependencies (and jq's version), accounts, their shared links, an outdated `claude` function, and file permissions |
 | `csw version` / `csw help` | |
 
 Hit a limit mid-conversation? Exit, run `csw best` (or let `csw auto` do it), then

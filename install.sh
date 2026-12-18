@@ -124,14 +124,20 @@ rc_file() { # the file this user's shell reads at start
 	esac
 }
 
-sets_up_csw() { # does the shell config outside our block already set up csw (e.g. a dotfiles repo)?
+# does the shell config outside our block already define `claude` through csw (e.g. a dotfiles repo)? Only a
+# `csw init` call, its output's first line, or a definition of `claude` itself counts: a mention of csw's folders
+# or a claude-<name> function does not
+sets_up_csw() {
 	local f
 	for f in "${ZDOTDIR:-$HOME}/.zshrc" "$HOME/.bashrc" "$HOME/.profile" "$HOME/.shrc" \
 		"${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish" "${XDG_CONFIG_HOME:-$HOME/.config}"/fish/conf.d/*.fish \
-		"${XDG_CONFIG_HOME:-$HOME/.config}"/zsh/*.zsh; do
+		"${XDG_CONFIG_HOME:-$HOME/.config}/fish/functions/claude.fish" "${XDG_CONFIG_HOME:-$HOME/.config}"/zsh/*.zsh; do
 		[ -f "$f" ] || continue
 		[ "$f" = "${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/csw.fish" ] && continue
-		awk -v m1="$M1" -v m2="$M2" '$0 == m1 { s = 1 } !s && /csw init|claude-accounts/ { f = 1 } $0 == m2 { s = 0 } END { exit !f }' "$f" && return 0
+		awk -v m1="$M1" -v m2="$M2" '$0 == m1 { s = 1 }
+			!s && (/csw init|^# csw: `claude` uses the current account/ ||
+				/^[ \t]*(claude[ \t]*[(][)]|function[ \t]+claude([ \t]|$)|alias[ \t]+claude=)/) { f = 1 }
+			$0 == m2 { s = 0 } END { exit !f }' "$f" && return 0
 	done
 	return 1
 }
