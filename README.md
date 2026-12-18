@@ -193,7 +193,11 @@ mismatch, update, uninstall).
 2. **Values.** It downloads the latest Claude Code Linux build from npm (checked
    against npm's integrity hash, never executed). `tools/upstream-values.py` reads
    the production OAuth settings out of it (`TOKEN_URL`, `CLIENT_ID`, usage path,
-   beta header) and compares them with csw's.
+   beta header) and compares them with csw's. It reads both plain-JavaScript builds and
+   bytecode builds (strings packed with no key names). In a bytecode build the client id
+   can't be told apart from other UUIDs, so csw's id is only confirmed to be still there;
+   if it is gone, the issue lists the candidates instead of guessing. A rate-limited
+   (429) probe is retried once and then reported as inconclusive, not as drift.
 3. **Outcome.** If only those values changed, the workflow patches csw
    (`tools/apply-upstream.sh`, strict character set), runs the full suite and
    **opens a pull request**. A human reviews it; nothing merges itself. Anything else

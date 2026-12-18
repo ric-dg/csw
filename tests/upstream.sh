@@ -39,9 +39,14 @@ done
 # Without credentials an existing path answers 401 and an unknown one 404. With a
 # token, auth runs before routing (a renamed path would also answer 401), so it takes
 # two probes: no token proves the path exists, a made-up token proves OAuth is accepted.
-code=$(curl -sS -m 20 -A csw-upstream-check -o "$T/u0" -w '%{http_code}' -H "anthropic-beta: $BETA" "$USAGE_URL") || code=000
+# A 429 says nothing about drift: wait and ask once more; still limited = inconclusive, not a failure
+probe_usage() { curl -sS -m 20 -A csw-upstream-check -o "$T/u0" -w '%{http_code}' -H "anthropic-beta: $BETA" "$USAGE_URL" || :; } # on failure curl still writes 000
+code=$(probe_usage); code=${code:-000}
+if [ "$code" = 429 ]; then sleep "${UPSTREAM_RETRY_S:-30}"; code=$(probe_usage); fi
 if [ "$code" = 401 ]; then
 	ok "usage endpoint exists (401 without credentials, not 404): $USAGE_URL"
+elif [ "$code" = 429 ]; then
+	printf 'SKIP  usage endpoint rate-limited this check twice (HTTP 429): inconclusive, not drift\n'
 else
 	bad "usage endpoint moved or changed: HTTP $code $(head -c 200 "$T/u0" 2>/dev/null) ($USAGE_URL)"
 fi
@@ -78,7 +83,8 @@ bin=$(find "$T/cc" -type f -size +10M | head -n 1)
 [ -n "$bin" ] || { bad "no binary found in Claude Code $ver"; exit 1; }
 
 # the values csw copies, read out of Claude Code itself
-if python3 -I "$(dirname "$0")/../tools/upstream-values.py" "$bin" >"$T/values" 2>"$T/values.err"; then
+# csw's client id goes in: a bytecode build has no key names, so the id is confirmed, never picked (see the tool)
+if python3 -I "$(dirname "$0")/../tools/upstream-values.py" "$bin" "$CLIENT_ID" >"$T/values" 2>"$T/values.err"; then
 	CHANGED=0
 	: >"$T/changed"
 	while IFS='=' read -r k v; do
