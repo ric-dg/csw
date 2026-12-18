@@ -25,6 +25,9 @@ fails_text() { ! has_text "$@"; }
 # the installers never ask when CI is set (a CI runner has it): the tests decide that themselves (CSW_NO_PROMPT,
 # CSW_TEST_ANSWERS), as at a person's terminal
 unset CI
+# the caller's Claude and local-llm settings must not reach the code under test
+unset CLAUDE_CONFIG_DIR LOCAL_LLM_HOSTS LOCAL_LLM_CONFIG_DIR CSW_LOCAL
+mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; } # GNU/BusyBox stat, then BSD/macOS stat
 ago() { # touch -t stamp for N seconds ago (GNU and BusyBox date -d @, BSD date -r)
 	set -- $(($(date +%s) - $1))
 	date -d "@$1" +%Y%m%d%H%M.%S 2>/dev/null || date -r "$1" +%Y%m%d%H%M.%S
@@ -72,12 +75,40 @@ run_suite() { # run_suite SHELL CLIENT: runs in a subshell; prints its own count
 
 	# add: folders, privacy, shared links, first account becomes current
 	for a in x y z w; do c add "$a" >/dev/null; done
-	check "add creates private dirs" [ "$(stat -c %a "$R/x")" = 700 ]
+	check "add creates private dirs" [ "$(mode "$R/x")" = 700 ]
 	check "add links projects to the shared dir" [ "$(readlink "$R/y/projects")" = "$W/shared/projects" ]
 	check "first account is current" [ "$(cat "$W/state/claude-accounts/current")" = x ]
 	creds "$R/x" SECRET-old REFRESH-x -100 # expired: must be refreshed
 	creds "$R/y" SECRET-busy REFRESH-y 3600
 	creds "$R/z" SECRET-mid REFRESH-z 3600
+
+	# the prompt history is always shared, even when the shared dir had none yet
+	check "add links the prompt history though the shared dir had none" \
+		[ "$(readlink "$R/x/history.jsonl")" = "$W/shared/history.jsonl" ]
+	# an account's own copy (older csw) is merged on relink: time order, exact duplicates once, kept under .unshared
+	printf '%s\n' '{"display":"b","timestamp":200}' '{"display":"d","timestamp":400}' >"$W/shared/history.jsonl"
+	rm "$R/y/history.jsonl"
+	printf '%s\n' '{"display":"a","timestamp":100}' '{"display":"d","timestamp":400}' '{"display":"c","timestamp": 300}' >"$R/y/history.jsonl"
+	chmod 600 "$R/y/history.jsonl" # as Claude Code writes it
+	mkdir -p "$W/home"
+	check "doctor names an item an account does not share" has_text "$(HOME=$W/home c doctor 2>&1)" 'PROBLEM  y does not share: history.jsonl'
+	c relink >/dev/null
+	check "relink merges an account's own prompt history in time order, once" \
+		[ "$(sed 's/.*"display":"\(.\)".*/\1/' "$W/shared/history.jsonl" | tr -d '\n')" = abcd ]
+	check "relink links the merged history" [ "$(readlink "$R/y/history.jsonl")" = "$W/shared/history.jsonl" ]
+	check "relink keeps the account's own copy under .unshared" sh -c 'ls "$0"/.unshared/history.jsonl.*' "$R/y"
+	check "doctor: nothing unshared after relink" fails_text "$(HOME=$W/home c doctor 2>&1)" 'does not share'
+	# the case older csw left behind: no shared history at all, an own copy in the account
+	mv "$W/shared/history.jsonl" "$W/history.keep" && rm "$R/z/history.jsonl" && : >"$R/z/history.jsonl" && chmod 600 "$R/z/history.jsonl"
+	check "doctor names an own history when the shared dir has none" has_text "$(HOME=$W/home c doctor 2>&1)" 'PROBLEM  z does not share: history.jsonl'
+	c relink >/dev/null
+	check "relink creates the shared history and links it" [ "$(readlink "$R/z/history.jsonl")" = "$W/shared/history.jsonl" ]
+	mv -f "$W/history.keep" "$W/shared/history.jsonl"
+	# a claude function copied from an older csw init is reported; the current one is not
+	c init sh | sed 's/command claude/command  claude/' >"$W/home/.bashrc"
+	check "doctor reports an older claude function" has_text "$(HOME=$W/home c doctor 2>&1)" 'bashrc has an older claude function'
+	c init sh >"$W/home/.bashrc"
+	check "doctor accepts the current claude function" fails_text "$(HOME=$W/home c doctor 2>&1)" 'older claude function'
 
 	# ls: usage, refresh, rotation, privacy, no leaks
 	out=$(c ls 2>"$W/err")
@@ -154,7 +185,7 @@ EOF
 	check "ls --utc footer says UTC" has_text "$out" '^times in UTC'
 	check "refresh saved the new access token" grep -q SECRET-fresh "$R/x/.credentials.json"
 	check "refresh saved the rotated refresh token" grep -q REFRESH-rotated "$R/x/.credentials.json"
-	check "refreshed login stays mode 600" [ "$(stat -c %a "$R/x/.credentials.json")" = 600 ]
+	check "refreshed login stays mode 600" [ "$(mode "$R/x/.credentials.json")" = 600 ]
 	check "no lock left behind" [ ! -e "$R/x/.oauth_refresh.lock" ] && check "no legacy lock left" [ ! -e "$R/x.lock" ]
 	check "no temp files left" [ -z "$(find "$W" -type f \( -name '.refresh.*' -o -name '.request.*' -o -name '.headers.*' -o -name 'csw.*' \))" ]
 	check "all csw files private" [ -z "$(find "$W/data" "$W/state" "$W/cache" -type f -perm /077)" ]
@@ -218,7 +249,13 @@ EOF
 			out=$(fish --no-config -c "source $W/init.fish; claude --hi")
 			check "init fish: fast path starts claude directly" has_text "$out" "dir=$R/x args=--hi"
 		fi
+		rm "$R/x/history.jsonl" && : >"$R/x/history.jsonl" && chmod 600 "$R/x/history.jsonl"
+		# shellcheck disable=SC2016
+		out=$($SH -c '. "$1"; claude --hi' _ "$W/init.sh")
+		check "init sh: an unshared prompt history defers to csw run" has_text "$out" 'CSW-CALLED run --hi'
 		rm -f "$W/bin/csw"
+		c run >/dev/null 2>&1
+		check "run re-links an unshared prompt history" [ -L "$R/x/history.jsonl" ]
 
 		# stale lock from a crashed holder (2 minutes old) is taken over
 		creds "$R/z" SECRET-mid REFRESH-z -100
@@ -307,6 +344,13 @@ FAKE
 	check "installer: answering n leaves the function out" sh -c '! grep -q "^claude()" "$0"' "$HOME/.bashrc"
 	i --uninstall >/dev/null
 	check "installer: uninstall removes the rc block, keeps the rest" sh -c '! grep -q "csw" "$0" && grep -q "^# mine" "$0"' "$HOME/.bashrc"
+	# csw's folders mentioned, or claude-<name> functions, are not a csw setup: the installer still offers the function
+	mkdir -p "$HOME/.config/zsh"
+	printf '# accounts: ~/.local/share/claude-accounts\nclaude-w() { :; }\n' >"$HOME/.config/zsh/local.zsh"
+	out=$(SHELL=/bin/bash CSW_TEST_ANSWERS=.,. i --from "$CSW" 2>&1)
+	check "installer: a mention of claude-accounts or claude-NAME is not a csw setup" has_text "$out" 'fast .claude. function'
+	i --uninstall >/dev/null
+	rm "$HOME/.config/zsh/local.zsh"
 	# a config that already sets up csw (dotfiles) is not asked about; a linked rc is never edited
 	mkdir -p "$HOME/.config/fish/conf.d" "$W/dotfiles"
 	echo 'csw init fish | source' >"$HOME/.config/fish/conf.d/mine.fish"

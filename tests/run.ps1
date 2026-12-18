@@ -346,6 +346,14 @@ try {
 		[IO.File]::WriteAllText("$R\y\skills\mine.txt", 'x')
 		$null = C relink
 		Check 'relink moves a real folder to .unshared' ((Get-Item "$R\y\skills" -Force).LinkType -eq 'Junction' -and @(Get-ChildItem "$R\y\.unshared" -Filter 'skills.*').Count -eq 1)
+		# an account's own prompt history (older csw) is merged on relink: time order, exact duplicates once
+		Remove-Item -LiteralPath "$R\y\history.jsonl" -Force
+		[IO.File]::WriteAllLines("$W\shared\history.jsonl", [string[]]@('{"display":"b","timestamp":200}', '{"display":"d","timestamp":400}'))
+		[IO.File]::WriteAllLines("$R\y\history.jsonl", [string[]]@('{"display":"a","timestamp":100}', '{"display":"d","timestamp":400}', '{"display":"c","timestamp": 300}'))
+		$null = C relink
+		$order = -join @([IO.File]::ReadAllLines("$W\shared\history.jsonl") | ForEach-Object { ($_ | ConvertFrom-Json).display })
+		Check "relink merges an account's own prompt history in time order, once (got $order)" ($order -eq 'abcd')
+		Check 'relink keeps the merged history shared and the own copy under .unshared' (((Get-Content "$R\y\history.jsonl" -Raw) -eq (Get-Content "$W\shared\history.jsonl" -Raw)) -and @(Get-ChildItem "$R\y\.unshared" -Filter 'history.jsonl.*').Count -eq 1)
 		$null = 'nope' | & $exe.Source -NoProfile -ExecutionPolicy Bypass -File $Csw rm w 2>&1
 		Check 'rm with the wrong name cancels' (Test-Path "$R\w")
 		$null = 'w' | & $exe.Source -NoProfile -ExecutionPolicy Bypass -File $Csw rm w 2>&1

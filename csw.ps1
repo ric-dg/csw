@@ -123,7 +123,8 @@ function Get-Unshared($dir) { # shared items that are missing or no longer share
 	$bad = @()
 	foreach ($n in $SHARE_DIRS) { if (-not (Test-Linked $dir $n $true)) { $bad += $n } }
 	foreach ($n in $SHARE_FILES) {
-		if ([IO.File]::Exists((Join-Path $SHARED $n)) -and -not (Test-Linked $dir $n $false)) { $bad += $n }
+		# the history must always be linked (Link-Account makes it); the other files only when the shared copy exists
+		if (($n -eq 'history.jsonl' -or [IO.File]::Exists((Join-Path $SHARED $n))) -and -not (Test-Linked $dir $n $false)) { $bad += $n }
 	}
 	$bad
 }
@@ -173,6 +174,22 @@ function Ensure-Root { # the accounts folder holds logins: only you, SYSTEM and 
 	} catch { Warn "could not restrict access to ${ROOT}: $($_.Exception.Message)" }
 }
 
+# add an account's own prompt history (older csw made one when ~/.claude had none) to the shared one: lines
+# kept as they are, exact duplicates dropped, stable sort by "timestamp". Rewritten in place, not replaced: other
+# accounts may share it through hard links, which a new file would leave on the old copy
+function Merge-History($p) {
+	$h = Join-Path $SHARED 'history.jsonl'
+	$seen = New-Object 'Collections.Generic.HashSet[string]'
+	$i = 0
+	$rows = foreach ($l in @([IO.File]::ReadAllLines($h)) + @([IO.File]::ReadAllLines($p))) {
+		if ($l.Trim() -and $seen.Add($l)) {
+			$t = if ($l -match '"timestamp": *(\d+)') { [long]$Matches[1] } else { 0L }
+			[pscustomobject]@{ T = $t; I = ($i++); L = $l }
+		}
+	}
+	[IO.File]::WriteAllLines($h, [string[]]@($rows | Sort-Object T, I | ForEach-Object L), (New-Object Text.UTF8Encoding($false)))
+}
+
 function Link-Account($a) {
 	Ensure-Root
 	$d = Join-Path $ROOT $a
@@ -180,6 +197,13 @@ function Link-Account($a) {
 	foreach ($n in $SHARE_DIRS) {
 		Ensure-Dir (Join-Path $SHARED $n)
 		Share $d $n
+	}
+	# the prompt history is always shared: made when missing, or each account would start its own copy
+	$h = Join-Path $SHARED 'history.jsonl'
+	if (-not [IO.File]::Exists($h)) { [IO.File]::WriteAllText($h, '') }
+	$own = Join-Path $d 'history.jsonl'
+	if ([IO.File]::Exists($own) -and -not (Test-Linked $d 'history.jsonl' $false)) {
+		try { Merge-History $own } catch { Warn "could not merge $own into ${h}: it stays under .unshared" }
 	}
 	foreach ($n in $SHARE_FILES) {
 		if (Test-Path -LiteralPath (Join-Path $SHARED $n)) { Share $d $n }
