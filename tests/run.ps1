@@ -411,7 +411,7 @@ try {
 		New-Item -ItemType Directory "$R\y\skills" | Out-Null
 		[IO.File]::WriteAllText("$R\y\skills\mine.txt", 'x')
 		$null = C relink
-		Check 'relink moves a real folder to .unshared' ((Get-Item "$R\y\skills" -Force).LinkType -eq 'Junction' -and @(Get-ChildItem "$R\y\.unshared" -Filter 'skills.*').Count -eq 1)
+		Check 'relink merges a real folder into the shared one' ((Get-Item "$R\y\skills" -Force).LinkType -eq 'Junction' -and (Get-Content "$W\shared\skills\mine.txt" -Raw) -eq 'x' -and @(Get-ChildItem "$R\y\.unshared" -Filter 'skills.*' -ErrorAction SilentlyContinue).Count -eq 0)
 		# an account's own prompt history (older csw) is merged on relink: time order, exact duplicates once
 		Remove-Item -LiteralPath "$R\y\history.jsonl" -Force
 		[IO.File]::WriteAllLines("$W\shared\history.jsonl", [string[]]@('{"display":"b","timestamp":200}', '{"display":"d","timestamp":400}'))
