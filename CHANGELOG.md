@@ -8,6 +8,10 @@ versions follow [Semantic Versioning](https://semver.org/).
 ## [0.3.1] - 2026-12-18
 
 ### Fixed
+- `csw doctor` no longer reports Claude Code's own logs and caches (written 644 inside an
+  account folder) as readable by others: a file in a 700 folder is out of their reach. It
+  checks the csw folders and the accounts in them, and every login file, and names the
+  first one at fault.
 - Linking an account that already has its own `projects` (or `todos`, `plans`, ...) folder
   merges it into the shared one, so its conversations show up in every account. Before,
   the folder was set aside under `.unshared/` and its sessions disappeared from `/resume`.
