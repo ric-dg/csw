@@ -34,6 +34,15 @@ versions follow [Semantic Versioning](https://semver.org/).
   `csw init` call, its output, or a definition of `claude` itself counts now.
 - Tests: hermetic against the caller's `CLAUDE_CONFIG_DIR` and `LOCAL_LLM_*`, and
   portable to BSD `stat`.
+- Upstream watch: the daily check failed on every Claude Code release since it moved to bytecode
+  builds (issue #2): `tools/upstream-values.py` looked for the OAuth settings object,
+  which these builds no longer contain. It now also reads the packed string table: token
+  URL, beta header and usage path by their shape; csw's client id is confirmed present,
+  never picked from other UUIDs. Run-on strings in the table are not taken for new paths.
+  Tests on made-up binaries: `tests/upstream-values.sh`.
+- Upstream watch: a rate-limited (HTTP 429) usage probe is retried once, then reported as inconclusive
+  instead of drift.
+
 ## [0.2.0] - 2026-11-13
 
 ### Added

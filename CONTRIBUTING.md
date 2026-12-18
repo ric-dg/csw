@@ -8,6 +8,7 @@ Thanks for helping. csw is deliberately small: one POSIX `sh` file, no runtime b
 ```sh
 shellcheck csw install.sh tests/*.sh tests/fakes/* tools/*.sh
 tests/run.sh          # needs dash and bash; busybox and fish are used if present
+tests/upstream-values.sh   # the Claude Code value reader, on made-up binaries (python3)
 ```
 
 Both must pass; CI runs the same commands, plus BusyBox ash.
