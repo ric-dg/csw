@@ -228,7 +228,10 @@ unshared() {
 	local n
 	UNSHARED=
 	for n in $SHARE_DIRS; do [ -L "$1/$n" ] || UNSHARED="$UNSHARED $n"; done
-	for n in $SHARE_FILES; do [ -L "$1/$n" ] || [ ! -e "$SHARED/$n" ] || UNSHARED="$UNSHARED $n"; done
+	# the history must always be linked (link makes it); the other files only when the shared copy exists
+	for n in $SHARE_FILES; do
+		[ -L "$1/$n" ] || { [ "$n" != history.jsonl ] && [ ! -e "$SHARED/$n" ]; } || UNSHARED="$UNSHARED $n"
+	done
 	UNSHARED=${UNSHARED# }
 	[ -z "$UNSHARED" ]
 }
