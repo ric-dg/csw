@@ -5,6 +5,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-18
+
 ### Fixed
 - Linking an account that already has its own `projects` (or `todos`, `plans`, ...) folder
   merges it into the shared one, so its conversations show up in every account. Before,
