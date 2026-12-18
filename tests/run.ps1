@@ -300,6 +300,13 @@ try {
 		$dr = C doctor
 		Check 'doctor is happy with a fake claude' ($dr -match 'all good')
 		Check 'doctor says every shared item is shared' (-not (Has $dr 'not shared') -and -not (Has $dr 'WARN'))
+		# a claude function copied from an older csw init pwsh is reported; the current one is not
+		$env:CSW_PROFILE = Join-Path $W 'profile.ps1'
+		[IO.File]::WriteAllText($env:CSW_PROFILE, ("# mine`n" + ((C init pwsh) -join "`n") + "`n"))
+		Check 'doctor accepts the current claude function in the profile' (-not (Has (C doctor) 'older claude function'))
+		[IO.File]::WriteAllText($env:CSW_PROFILE, ("# mine`n" + ((C init pwsh) -join "`n").Replace('$a = ''''', '$a = ""') + "`n"))
+		Check 'doctor reports an older claude function in the profile' (Has (C doctor) 'profile\.ps1 has an older claude function')
+		Remove-Item Env:CSW_PROFILE
 		$acl = Get-DirAcl $R
 		$others = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference.Value -notin @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value, 'S-1-5-18', 'S-1-5-32-544') })
 		Check 'the accounts root has no inheritance and no other principals' ($acl.AreAccessRulesProtected -and $others.Count -eq 0)

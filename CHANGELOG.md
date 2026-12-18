@@ -5,6 +5,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-18
+
 ### Added
 - Native Windows support: `csw.ps1` (PowerShell 7 and Windows PowerShell 5.1) with a
   `csw.cmd` shim for cmd.exe, and `install.ps1` (SHA-256-verified release download,
@@ -21,6 +23,11 @@ versions follow [Semantic Versioning](https://semver.org/).
   function copied from an older `csw init` (in `.bashrc`, `.zshrc`, `.profile`, `.shrc`
   or fish's `functions/claude.fish` / `conf.d/csw.fish`).
 - CI also runs the test suite on macOS (BSD userland).
+- `csw doctor` on Windows reports a `claude` function in the PowerShell profile copied from
+  an older `csw init pwsh`. On macOS it notes, for an account without a login file, that
+  Claude Code keeps logins in the Keychain unless it falls back to `.credentials.json`.
+- README: macOS works when Claude Code stores logins in `.credentials.json` (its plaintext
+  fallback), not with Keychain logins.
 
 ### Fixed
 - The prompt history (`history.jsonl`: up-arrow and ctrl-r in Claude Code) was not shared
