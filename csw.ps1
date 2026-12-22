@@ -58,9 +58,11 @@ $UTC = $false
 $Utf8 = New-Object System.Text.UTF8Encoding($false)
 $Esc = [char]27
 
-# --- helpers -----------------------------------------------------------------
+# --- helpers ------------------------------------------------------------------
 function Die($m) { throw (New-Object System.InvalidOperationException($m)) }
+
 function Warn($m) { [Console]::Error.WriteLine("csw: $m") }
+
 function Test-Cmd($n) { [bool](Get-Command $n -ErrorAction SilentlyContinue) }
 
 function Test-Name($n) {
@@ -76,24 +78,62 @@ function Get-Claude { # the real claude program (never a function or alias)
 }
 
 function Write-Text($path, $text) { [IO.File]::WriteAllText($path, $text, $Utf8) }
+
 function Read-Line1($path) { # first line, trimmed, or ''
 	if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return '' }
 	$l = Get-Content -LiteralPath $path -TotalCount 1 -ErrorAction SilentlyContinue
 	if ($null -eq $l) { '' } else { "$l".Trim() }
 }
+
 function Now-Epoch { [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
+
 function Ensure-Dir($p) { if (-not (Test-Path -LiteralPath $p)) { New-Item -ItemType Directory -Force -Path $p | Out-Null } }
 
 $JsonDateKind = (Get-Command ConvertFrom-Json).Parameters.ContainsKey('DateKind')
+
 function ConvertFrom-JsonText($t) { # keep ISO timestamps as strings on PowerShell 7
 	if ($JsonDateKind) { $t | ConvertFrom-Json -DateKind String } else { $t | ConvertFrom-Json }
 }
+
 function Read-Json($path) {
 	# UTF-8 like Write-Text (Windows PowerShell 5.1's Get-Content reads the ANSI code page: "·" became "Â·")
 	try { ConvertFrom-JsonText ([IO.File]::ReadAllText($path, $Utf8)) } catch { $null }
 }
 
-# --- links (directory junctions; files: symlink if allowed, else hard link) --------
+# --- accounts -----------------------------------------------------------------
+function Get-Accounts { # names of the account folders, sorted
+	if (-not (Test-Path -LiteralPath $ROOT)) { return @() }
+	@(Get-ChildItem -LiteralPath $ROOT -Directory -Force | Where-Object { $_.Name -match '^[A-Za-z0-9_-]+$' } |
+		Sort-Object Name | ForEach-Object Name)
+}
+
+function Get-Current { # the current account, or the first one, or ''
+	$c = Read-Line1 (Join-Path $STATE 'current')
+	if ($c -and $c -match '^[A-Za-z0-9_-]+$' -and (Test-Path -LiteralPath (Join-Path $ROOT $c) -PathType Container)) { return $c }
+	$all = Get-Accounts
+	if ($all.Count -gt 0) { $all[0] } else { '' }
+}
+
+function Set-Current($a) {
+	Ensure-Dir $STATE
+	Write-Text (Join-Path $STATE 'current') "$a`n"
+}
+
+# A running Claude Code registers itself as sessions/<pid>.json in its config dir.
+function Test-InUse($a) {
+	$s = Join-Path (Join-Path $ROOT $a) 'sessions'
+	if (-not (Test-Path -LiteralPath $s)) { return $false }
+	foreach ($f in Get-ChildItem -LiteralPath $s -Filter '*.json' -File -ErrorAction SilentlyContinue) {
+		if ($f.BaseName -notmatch '^\d+$') { continue }
+		$p = Get-Process -Id ([int]$f.BaseName) -ErrorAction SilentlyContinue
+		if ($p -and $p.ProcessName -match '^(claude|node)') { return $true }
+	}
+	$false
+}
+
+$script:Http = $null
+
+# --- links (directory junctions; files: symlink if allowed, else hard link) ---
 function Test-IsLink($p) {
 	$i = Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
 	if (-not $i) { return $false }
@@ -199,6 +239,7 @@ function Get-DirAcl($p) { # no Get-Acl: its module may not load when PSModulePat
 	$di = New-Object IO.DirectoryInfo($p)
 	if ($di.PSObject.Methods['GetAccessControl']) { $di.GetAccessControl() } else { [IO.FileSystemAclExtensions]::GetAccessControl($di) }
 }
+
 function Set-DirAcl($p, $acl) {
 	$di = New-Object IO.DirectoryInfo($p)
 	if ($di.PSObject.Methods['SetAccessControl']) { $di.SetAccessControl($acl) } else { [IO.FileSystemAclExtensions]::SetAccessControl($di, $acl) }
@@ -228,6 +269,7 @@ function Merge-History($p) {
 	if (-not (Lock-Dir "$h.lock")) { throw 'the shared prompt history stays locked' }
 	try { Merge-HistoryLocked $h $p } finally { Unlock-Dir "$h.lock" }
 }
+
 function Merge-HistoryLocked($h, $p) {
 	$seen = New-Object 'Collections.Generic.HashSet[string]'
 	$i = 0
@@ -260,39 +302,7 @@ function Link-Account($a) {
 	}
 }
 
-# --- accounts ----------------------------------------------------------------
-function Get-Accounts { # names of the account folders, sorted
-	if (-not (Test-Path -LiteralPath $ROOT)) { return @() }
-	@(Get-ChildItem -LiteralPath $ROOT -Directory -Force | Where-Object { $_.Name -match '^[A-Za-z0-9_-]+$' } |
-		Sort-Object Name | ForEach-Object Name)
-}
-
-function Get-Current { # the current account, or the first one, or ''
-	$c = Read-Line1 (Join-Path $STATE 'current')
-	if ($c -and $c -match '^[A-Za-z0-9_-]+$' -and (Test-Path -LiteralPath (Join-Path $ROOT $c) -PathType Container)) { return $c }
-	$all = Get-Accounts
-	if ($all.Count -gt 0) { $all[0] } else { '' }
-}
-
-function Set-Current($a) {
-	Ensure-Dir $STATE
-	Write-Text (Join-Path $STATE 'current') "$a`n"
-}
-
-# A running Claude Code registers itself as sessions/<pid>.json in its config dir.
-function Test-InUse($a) {
-	$s = Join-Path (Join-Path $ROOT $a) 'sessions'
-	if (-not (Test-Path -LiteralPath $s)) { return $false }
-	foreach ($f in Get-ChildItem -LiteralPath $s -Filter '*.json' -File -ErrorAction SilentlyContinue) {
-		if ($f.BaseName -notmatch '^\d+$') { continue }
-		$p = Get-Process -Id ([int]$f.BaseName) -ErrorAction SilentlyContinue
-		if ($p -and $p.ProcessName -match '^(claude|node)') { return $true }
-	}
-	$false
-}
-
-# --- HTTP --------------------------------------------------------------------
-$script:Http = $null
+# --- HTTP ---------------------------------------------------------------------
 function Get-Http {
 	if (-not $script:Http) {
 		Add-Type -AssemblyName System.Net.Http
@@ -322,7 +332,7 @@ function Receive-Response($task) { # response text, or throws on a network or HT
 	$text
 }
 
-# --- login refresh (Claude Code's proper-lockfile protocol) --------------------
+# --- login refresh (Claude Code's proper-lockfile protocol) -------------------
 # A lock is a directory; a holder older than 60 s is stale.
 function Lock-Dir($p) {
 	for ($i = 0; $i -le 20; $i++) {
@@ -334,6 +344,7 @@ function Lock-Dir($p) {
 	}
 	$false
 }
+
 function Unlock-Dir($p) { Remove-Item -LiteralPath $p -Force -Recurse -ErrorAction SilentlyContinue }
 
 # returns @{ Expiring = bool; Token = string }
@@ -382,13 +393,14 @@ function Invoke-Refresh($a) {
 	$ok
 }
 
-# --- usage -------------------------------------------------------------------
+# --- usage readings (fetch, cache, auto-switch counts) ------------------------
 # a reading is written to a temp file and swapped in, so a concurrent ls (watch, a picker reload) never reads half of one
 function Write-Reading($file, $text) {
 	$tmp = "$file.$PID.tmp"
 	Write-Text $tmp $text
 	if ([IO.File]::Exists($file)) { [IO.File]::Replace($tmp, $file, [NullString]::Value) } else { [IO.File]::Move($tmp, $file) }
 }
+
 function Write-Err($file, $msg) { Write-Reading $file ((@{ error = $msg } | ConvertTo-Json -Compress) + "`n") }
 
 # Refetch the readings (of every account, or of -Only's) that are missing or older than -MaxAge seconds (default
@@ -424,6 +436,7 @@ function Update-Readings([string[]]$Only, $MaxAge = $TTL) {
 	}
 }
 
+# --- display (rows, table, time zone, best account) ---------------------------
 function Format-Rel($s) {
 	$s = [math]::Floor($s)
 	if ($s -lt 0) { 'now' }
@@ -539,11 +552,14 @@ function Get-TzNote {
 	'times in {0} (UTC{1}{2:00}:{3:00}) {4} {5} here = {6} UTC {4} csw ls --utc for UTC' -f $name, $sign, [math]::Abs($off.Hours), [math]::Abs($off.Minutes), $dot, $now.ToString('HH:mm'), $now.ToUniversalTime().ToString('HH:mm')
 }
 
+# --- local-model accounts (Ollama via local-llm) ------------------------------
 # claude-local = Claude Code on a local Ollama model (`local-llm code`, a separate tool from the
 # claude-best-practices kit): when local-llm.cmd is installed, ls ends with one line saying which model answers.
 # Started before the readings are fetched and read after the table; CSW_LOCAL=0 hides it. cmd /d: no AutoRun.
 function Get-LocalCmd { (Get-Command local-llm.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source }
+
 function Test-LocalAccount($a) { Test-Path -LiteralPath (Join-Path (Join-Path $ROOT $a) $LOCAL_MARK) }
+
 # comma-separated http(s)://host[:port]: a local account's Ollama servers
 function Test-Urls($urls) {
 	if (-not $urls -or $urls -notmatch '^[A-Za-z0-9:/._,-]+$') { Die 'URLS: comma-separated http(s)://host[:port], e.g. http://127.0.0.1:11435' }
@@ -624,7 +640,7 @@ function Select-Local($a) {
 	exit $LASTEXITCODE
 }
 
-# --- commands ----------------------------------------------------------------
+# --- csw run ------------------------------------------------------------------
 function ConvertTo-NativeArgs($list) { # Windows PowerShell 5.1 and PowerShell < 7.3 mangle quotes and drop '' for programs
 	$list = @($list)
 	$v = $PSVersionTable.PSVersion
@@ -688,6 +704,7 @@ function Cmd-Run($arguments) {
 	Invoke-Claude $arguments
 }
 
+# --- the picker ---------------------------------------------------------------
 function Cmd-Pick {
 	$all = Get-Accounts
 	if ($all.Count -eq 0) { Die 'no accounts yet: csw add NAME' }
@@ -731,6 +748,7 @@ function Cmd-Pick {
 	}
 }
 
+# --- csw init (the fast `claude` function) ------------------------------------
 # `csw init pwsh` prints a `claude` function. With auto-switch off and the current
 # account set up, it starts Claude directly without starting csw (no extra process).
 # Otherwise it hands over to `csw run`.
@@ -774,6 +792,7 @@ function claude {
 	}
 }
 
+# --- csw doctor ---------------------------------------------------------------
 function Cmd-Doctor {
 	$bad = $false
 	"csw $CSW_VERSION (PowerShell $($PSVersionTable.PSVersion))"
@@ -827,6 +846,7 @@ function Cmd-Doctor {
 	if (-not $bad) { 'all good' } else { exit 1 }
 }
 
+# --- help and command dispatch ------------------------------------------------
 function Show-Usage {
 	$on = $false
 	foreach ($l in Get-Content -LiteralPath $PSCommandPath -TotalCount 60) {

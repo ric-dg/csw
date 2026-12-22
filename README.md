@@ -187,6 +187,7 @@ Your conversations in `~/.claude` are never touched.
 ## Development
 
 ```sh
+sh tools/build.sh            # after editing src/: rebuilds csw and csw.ps1 (see CONTRIBUTING.md)
 pwsh -NoProfile -File tests\run.ps1   # Windows port: pwsh 7 and Windows PowerShell 5.1 (no Pester needed)
 tests/run.sh                 # every scenario x {dash, bash, busybox ash} x {curl, GNU wget, BusyBox wget}
 shellcheck csw install.sh tests/*.sh tests/fakes/* tools/*.sh

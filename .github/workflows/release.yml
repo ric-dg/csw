@@ -26,6 +26,7 @@ jobs:
           [ "$w" = "$v" ] || { echo "csw.ps1 says $w, csw says $v"; exit 1; }
       - name: Lint and test
         run: |
+          sh tools/build.sh --check
           shellcheck csw install.sh tests/*.sh tests/fakes/* tools/*.sh
           SHELLS="dash bash busybox-ash" sh tests/run.sh
       - name: Checksum
