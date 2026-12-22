@@ -18,7 +18,7 @@ Ideas from [claude-swap](https://github.com/realiti4/claude-swap) (MIT), fitted 
 - [ ] #13 `csw config`: one settings file and command
 - [ ] #14 Detailed view: coloured bars, plan, login expiry, per-model rows, pace
 - [ ] #15 The picker as a live dashboard
-- [ ] #16 macOS Keychain logins
+- [x] #16 macOS Keychain logins (0.3.2)
 - [ ] #17 Auto-switch controls: weekly line, disable/enable, cooldown
 
 ## Later
@@ -34,7 +34,7 @@ Ideas from [claude-swap](https://github.com/realiti4/claude-swap) (MIT), fitted 
 | #13 config | planned | planned |
 | #14 detailed view | planned | planned |
 | #15 dashboard | planned | planned |
-| #16 Keychain | planned | n/a (macOS only) |
+| #16 Keychain | 0.3.2 | n/a (macOS only) |
 | #17 auto controls | planned | planned |
 
 ## Structure
