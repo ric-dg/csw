@@ -103,9 +103,11 @@ else
 	bad "could not read csw's values from Claude Code $ver: $(cat "$T/values.err")"
 fi
 
-# names csw reads from credential files and usage replies
+# names csw reads from credential files and usage replies, and how Claude Code writes a macOS Keychain login
+# (the item's name is assembled at run time in bytecode builds, so it cannot be checked here)
 missing=''
-for s in .oauth_refresh.lock claudeAiOauth accessToken refreshToken expiresAt five_hour seven_day utilization resets_at; do
+for s in .oauth_refresh.lock claudeAiOauth accessToken refreshToken expiresAt five_hour seven_day utilization resets_at \
+	'add-generic-password -U -a "'; do
 	grep -a -q -F -- "$s" "$bin" || missing="$missing $s"
 done
 if [ -z "$missing" ]; then

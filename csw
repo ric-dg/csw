@@ -33,9 +33,9 @@
 # refreshed under Claude Code's own lock protocol, and tokens never appear on a
 # command line (except with BusyBox wget, which csw warns about).
 #
-# Needs: a POSIX sh with `local` (dash, bash, BusyBox ash, zsh, mksh), Linux or WSL
-# (logins in ~/.claude*/.credentials.json; macOS only when Claude Code falls back to that
-# file instead of the Keychain), claude, jq >= 1.6, and curl or wget.
+# Needs: a POSIX sh with `local` (dash, bash, BusyBox ash, zsh, mksh), Linux, WSL or macOS
+# (logins in ~/.claude*/.credentials.json, or on macOS in the Keychain), claude,
+# jq >= 1.6, and curl or wget.
 # Optional: fzf. Uses the same unofficial endpoints as Claude Code's /usage.
 # Not affiliated with Anthropic. MIT licence. https://github.com/ric-dg/csw
 set -eu
@@ -320,10 +320,65 @@ http() {
 	esac
 }
 
+# --- login storage (a file, or the macOS Keychain) ----------------------------
+# Claude Code keeps an account's login in <config>/.credentials.json or, on macOS, in the
+# Keychain item "Claude Code-credentials-<first 8 hex digits of sha256(config dir)>"
+# (account: the user name), and then deletes the file. csw reads either. A Keychain login
+# is copied into a private temp file (.refresh.PID.login, swept like refresh's own temp
+# files) for one fetch or refresh, and a refreshed one is written back the way Claude Code
+# writes it: hex, as a `security -i` command on stdin, so no token is ever on a command line.
+# CSW_KEYCHAIN=0 turns the Keychain off (only .credentials.json is read).
+
+keychain_item() { # keychain_item NAME: KC = NAME's Keychain item; 1 = no Keychain here
+	local h
+	[ "${CSW_KEYCHAIN-}" != 0 ] && has security || return 1
+	h=$(printf %s "$ROOT/$1" | if has sha256sum; then sha256sum; else shasum -a 256; fi) || return 1
+	KC="Claude Code-credentials-${h%"${h#????????}"}"
+	KC_USER=${USER:-$(id -un)}
+}
+
+login_open() { # login_open NAME: LOGIN = a file holding NAME's login, KC = its Keychain item or ''; 1 = no login
+	LOGIN=$ROOT/$1/.credentials.json KC=
+	[ ! -s "$LOGIN" ] || return 0
+	keychain_item "$1" || { KC=; return 1; }
+	LOGIN=$ROOT/$1/.refresh.$$.login
+	if security find-generic-password -a "$KC_USER" -s "$KC" -w >"$LOGIN" 2>/dev/null && [ -s "$LOGIN" ]; then return 0; fi
+	rm -f "$LOGIN"
+	KC=
+	return 1
+}
+
+login_close() { [ -z "$KC" ] || rm -f "$LOGIN"; } # drop the temp copy of a Keychain login
+
+# login_save NEW: make the file NEW the login that login_open found. A file: atomic rename.
+# The Keychain: written as Claude Code does, then read back and compared; a login too long
+# for one `security -i` line (Claude Code would split it) is refused rather than put in argv.
+login_save() {
+	local cmd
+	if [ -z "$KC" ]; then chmod 600 "$1" && mv -f "$1" "$LOGIN"; return; fi
+	cmd=$(printf 'add-generic-password -U -a "%s" -s "%s" -X "' "$KC_USER" "$KC"
+		jq -cj . "$1" | od -An -v -tx1 | tr -d ' \n'
+		printf '"') || return 1
+	[ "${#cmd}" -le 4000 ] || return 1
+	printf '%s\n' "$cmd" | security -i >/dev/null 2>&1 || return 1
+	security find-generic-password -a "$KC_USER" -s "$KC" -w >"$LOGIN" 2>/dev/null &&
+		jq -e --slurpfile n "$1" '. == $n[0]' "$LOGIN" >/dev/null 2>&1 || return 1
+	rm -f "$1"
+}
+
+login_where() { # login_where NAME: WHERE = file | keychain | '' (no secret is read)
+	WHERE=''
+	if [ -s "$ROOT/$1/.credentials.json" ]; then
+		WHERE='file'
+	elif keychain_item "$1" && security find-generic-password -a "$KC_USER" -s "$KC" >/dev/null 2>&1; then
+		WHERE='keychain'
+	fi
+}
+
 # --- login refresh (Claude Code's proper-lockfile protocol) -------------------
 # A lock is a directory; a holder older than 60 s is stale. Claude Code takes
 # <config>/.oauth_refresh.lock and then the legacy <config>.lock, re-reads the
-# credentials, refreshes and saves. Doing the same means a running session and csw
+# credentials (file or Keychain, see login_open), refreshes and saves. Doing the same means a running session and csw
 # never refresh the same login at once.
 lock() {
 	local i=0 m
@@ -343,10 +398,10 @@ login_state() {
 }
 
 refresh() {
-	local d=$ROOT/$1 c=$ROOT/$1/.credentials.json rc=0 st tmp f p keep
+	local d=$ROOT/$1 rc=0 st tmp f p keep
 	lock "$d/.oauth_refresh.lock" || return 1
 	if ! lock "$d.lock"; then unlock "$d/.oauth_refresh.lock"; return 1; fi
-	st=$(login_state "$c") || st=expiring
+	if login_open "$1"; then st=$(login_state "$LOGIN") || st=expiring; else st=gone rc=1; fi
 	if [ "${st%% *}" = expiring ]; then # still expiring after taking the lock (Claude may have just refreshed)
 		# temp files a killed csw left (they hold tokens): only those of processes that are gone
 		for f in "$d"/.refresh.*.*; do
@@ -357,7 +412,7 @@ refresh() {
 		tmp=$d/.refresh.$$
 		echo 'Content-Type: application/json' >"$tmp.headers"
 		if jq -c --arg id "$CLIENT_ID" \
-			'{grant_type: "refresh_token", refresh_token: .claudeAiOauth.refreshToken, client_id: $id}' "$c" >"$tmp.request" &&
+			'{grant_type: "refresh_token", refresh_token: .claudeAiOauth.refreshToken, client_id: $id}' "$LOGIN" >"$tmp.request" &&
 			http "$TOKEN_URL" "$tmp.headers" "$tmp.request" >"$tmp.response" 2>/dev/null; then
 			# a 2xx reply without a usable token (empty, an error object) must never be saved as the login
 			if jq --slurpfile r "$tmp.response" '
@@ -366,8 +421,8 @@ refresh() {
 				| .claudeAiOauth.accessToken = $t.access_token
 				| .claudeAiOauth.expiresAt = ((now + $t.expires_in) * 1000 | floor)
 				| if $t.refresh_token then .claudeAiOauth.refreshToken = $t.refresh_token else . end
-				| if $t.scope then .claudeAiOauth.scopes = ($t.scope | split(" ")) else . end' "$c" >"$tmp.new" 2>/dev/null &&
-				[ -s "$tmp.new" ] && chmod 600 "$tmp.new" && mv "$tmp.new" "$c"; then # atomic replace
+				| if $t.scope then .claudeAiOauth.scopes = ($t.scope | split(" ")) else . end' "$LOGIN" >"$tmp.new" 2>/dev/null &&
+				[ -s "$tmp.new" ] && login_save "$tmp.new"; then
 				:
 			else
 				rc=1
@@ -382,6 +437,7 @@ refresh() {
 		fi
 		rm -f "$tmp.headers" "$tmp.request" "$tmp.response" "$tmp.new"
 	fi
+	[ "$st" = gone ] || login_close
 	unlock "$d.lock"
 	unlock "$d/.oauth_refresh.lock"
 	return $rc
@@ -392,13 +448,14 @@ refresh() {
 err_json() { printf '{"error":"%s"}\n' "$2" >"$1.$$.tmp" && mv -f "$1.$$.tmp" "$1"; }
 
 fetch() { # fetch NAME: refresh the login if needed and store the usage reading
-	local a=$1 c=$ROOT/$1/.credentials.json out=$CACHE/$1.json st tok hf
+	local a=$1 out=$CACHE/$1.json st tok hf
 	if [ -e "$ROOT/$a/$LOCAL_MARK" ]; then local_json "$out" "$a"; return 0; fi
-	if ! [ -s "$c" ]; then err_json "$out" "not logged in (csw login $a)"; return 0; fi
-	st=$(login_state "$c") || st='ok '
+	if ! login_open "$a"; then err_json "$out" "not logged in (csw login $a)"; return 0; fi
+	st=$(login_state "$LOGIN") || st='ok '
+	login_close
 	if [ "${st%% *}" = expiring ]; then
 		if ! refresh "$a"; then err_json "$out" "login expired (csw login $a)"; return 0; fi
-		st=$(login_state "$c") || st='ok '
+		if login_open "$a"; then st=$(login_state "$LOGIN") || st='ok '; login_close; else st='ok '; fi
 	fi
 	tok=${st#* }
 	[ -n "$tok" ] || { err_json "$out" "no token (csw login $a)"; return 0; }
@@ -787,12 +844,15 @@ cmd_doctor() {
 	echo "accounts in $ROOT:"
 	[ -n "$ACCOUNTS" ] || echo "  (none: csw add NAME)"
 	for a in $ACCOUNTS; do
-		if [ -e "$ROOT/$a/$LOCAL_MARK" ]; then l=local; elif [ -s "$ROOT/$a/.credentials.json" ]; then l=yes; else l=NO; fi
+		if [ -e "$ROOT/$a/$LOCAL_MARK" ]; then l=local; else
+			login_where "$a"
+			case $WHERE in file) l=yes ;; keychain) l=keychain ;; *) l=NO ;; esac
+		fi
 		if unshared "$ROOT/$a"; then s=yes; else s=NO; fi
-		printf '  %-10s login:%-5s shared:%-4s%s\n' "$a" "$l" "$s" "$([ "$a" = "$CUR" ] && echo '  (current)' || true)"
+		printf '  %-10s login:%-8s shared:%-4s%s\n' "$a" "$l" "$s" "$([ "$a" = "$CUR" ] && echo '  (current)' || true)"
 		[ "$s" = yes ] || { echo "  PROBLEM  $a does not share: $UNSHARED (csw relink)"; bad=1; }
-		[ "$l" != NO ] || [ "$os" != Darwin ] ||
-			echo "  note     $a: on macOS Claude Code keeps logins in the Keychain unless it falls back to $a/.credentials.json, the only place csw can read"
+		[ "$l" != NO ] || [ "$os" != Darwin ] || [ "${CSW_KEYCHAIN-}" != 0 ] ||
+			echo "  note     $a: CSW_KEYCHAIN=0, so csw reads only $a/.credentials.json, not the Keychain"
 		# what relink could not merge (it clashed with the shared copy); a merged prompt history is expected there
 		for f in "$ROOT/$a/.unshared"/*; do
 			[ -e "$f" ] || continue
@@ -942,6 +1002,10 @@ main() {
 		# the saved choice, not load_current's fallback (which never names an account that is gone)
 		ans=
 		[ ! -r "$STATE/current" ] || read -r ans <"$STATE/current" || true
+		# a Keychain login belongs to the folder's path: a new account of the same name must not inherit it
+		if keychain_item "$2" && security delete-generic-password -a "$KC_USER" -s "$KC" >/dev/null 2>&1; then
+			echo "csw: removed $2's login from the Keychain"
+		fi
 		rm -rf "$d" "$d.lock" "$CACHE/$2.json"
 		[ "$ans" != "$2" ] || rm -f "$STATE/current"
 		echo "csw: forgot $2"

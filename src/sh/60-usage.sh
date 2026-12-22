@@ -3,13 +3,14 @@
 err_json() { printf '{"error":"%s"}\n' "$2" >"$1.$$.tmp" && mv -f "$1.$$.tmp" "$1"; }
 
 fetch() { # fetch NAME: refresh the login if needed and store the usage reading
-	local a=$1 c=$ROOT/$1/.credentials.json out=$CACHE/$1.json st tok hf
+	local a=$1 out=$CACHE/$1.json st tok hf
 	if [ -e "$ROOT/$a/$LOCAL_MARK" ]; then local_json "$out" "$a"; return 0; fi
-	if ! [ -s "$c" ]; then err_json "$out" "not logged in (csw login $a)"; return 0; fi
-	st=$(login_state "$c") || st='ok '
+	if ! login_open "$a"; then err_json "$out" "not logged in (csw login $a)"; return 0; fi
+	st=$(login_state "$LOGIN") || st='ok '
+	login_close
 	if [ "${st%% *}" = expiring ]; then
 		if ! refresh "$a"; then err_json "$out" "login expired (csw login $a)"; return 0; fi
-		st=$(login_state "$c") || st='ok '
+		if login_open "$a"; then st=$(login_state "$LOGIN") || st='ok '; login_close; else st='ok '; fi
 	fi
 	tok=${st#* }
 	[ -n "$tok" ] || { err_json "$out" "no token (csw login $a)"; return 0; }

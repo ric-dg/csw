@@ -1,0 +1,45 @@
+#!/bin/sh
+# fake macOS `security`: generic passwords are files $FAKE_STATE/keychain/<account>@<service>.
+#   find-generic-password -a A -s S [-w]   exit 44 when missing (as the real one); -w prints the secret + newline
+#   delete-generic-password -a A -s S
+#   -i                                     reads commands from stdin; supports
+#                                          add-generic-password -U -a "A" -s "S" -X "HEX"
+# Every argv is appended to $FAKE_STATE/security-argv, so tests can check that no token reached a command line.
+set -u
+K=$FAKE_STATE/keychain
+mkdir -p "$K"
+printf '%s\n' "$*" >>"$FAKE_STATE/security-argv"
+[ -z "${FAKE_SECURITY_FAIL-}" ] || exit 1
+
+item() { # item ARGS...: F = the file for -a/-s, W = 1 for -w
+	a='' s='' W=0
+	while [ $# -gt 0 ]; do
+		case $1 in -a) a=$2; shift ;; -s) s=$2; shift ;; -X) X=$2; shift ;; -w) W=1 ;; esac
+		shift
+	done
+	F=$K/$a@$s
+}
+
+unhex() { # unhex HEX: the bytes, written to stdout
+	printf '%s' "$1" | awk '{ for (i = 1; i < length($0); i += 2) printf "%c", (index("0123456789abcdef", substr($0, i, 1)) - 1) * 16 + index("0123456789abcdef", substr($0, i + 1, 1)) - 1 }'
+}
+
+case ${1-} in
+find-generic-password)
+	shift; item "$@"
+	[ -e "$F" ] || { echo "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain." >&2; exit 44; }
+	if [ "$W" = 1 ]; then cat "$F"; echo; else printf 'keychain: "fake"\n    "svce"<blob>="%s"\n' "${F##*@}"; fi ;;
+delete-generic-password)
+	shift; item "$@"
+	[ -e "$F" ] || exit 44
+	rm -f "$F" ;;
+-i)
+	[ -z "${FAKE_SECURITY_NOWRITE-}" ] || { cat >/dev/null; exit 0; } # like the real one: exit 0 even if a command failed
+	while read -r line; do
+		eval "set -- $line" # the fake parses security's quoting; tests control the input
+		[ "${1-}" = add-generic-password ] || continue
+		shift; X=''; item "$@"
+		unhex "$X" >"$F"
+	done ;;
+*) echo "fake security: unsupported: $*" >&2; exit 2 ;;
+esac

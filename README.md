@@ -45,11 +45,13 @@ Prefer to read before running? Download `install.sh`, read it, then `sh install.
 Or skip the installer entirely: csw is one file. Copy
 [`csw`](csw) anywhere on your `PATH` and `chmod +x` it.
 
-**Requirements:** Linux or WSL, where Claude Code keeps logins in
-`~/.claude*/.credentials.json`. On macOS Claude Code normally keeps them in the Keychain,
-which csw can't read; csw works there only when Claude Code stores the login in that file
-instead (its plaintext fallback). `csw doctor` shows `login:yes` per account when it does,
-and the test suite runs on macOS in CI. Also a POSIX `sh` with `local` (dash, bash, BusyBox ash, zsh,
+**Requirements:** Linux, WSL or macOS. Claude Code keeps logins in
+`~/.claude*/.credentials.json`, or on macOS in the Keychain (one item per account folder,
+`Claude Code-credentials-<hash>`); csw reads either. It reads a Keychain login with the
+`security` tool and writes a refreshed one back the way Claude Code does (hex on
+`security -i`'s standard input, so no token is ever on a command line), then reads it
+back to check. `csw doctor` shows `login:yes` (file) or `login:keychain` per account;
+`CSW_KEYCHAIN=0` makes csw read only the files. The test suite runs on macOS in CI. Also a POSIX `sh` with `local` (dash, bash, BusyBox ash, zsh,
 mksh), [Claude Code](https://docs.claude.com/en/docs/claude-code/setup), `jq` ≥ 1.6,
 and `curl` or `wget`. `fzf` is optional. Anything missing is reported with the install
 command for your system.

@@ -5,6 +5,15 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- macOS Keychain logins (#16). When Claude Code keeps an account's login in the Keychain
+  (and deletes `.credentials.json`), csw now reads it there: `csw ls` shows its usage,
+  `best` and auto-switch consider it, and an expired login is refreshed under Claude
+  Code's locks and written back as Claude Code does (hex on `security -i`'s stdin, never
+  argv), then read back to check. A write that does not stick keeps the server's reply in
+  `.refresh-reply.*.json`, as for files. `csw doctor` shows `login:keychain`; `csw rm`
+  also removes the account's Keychain item. `CSW_KEYCHAIN=0` turns it off.
+
 ### Changed
 - The source is split by topic under `src/sh/` and `src/ps1/` (same file names on both
   sides); `tools/build.sh` joins them into the single `csw` and `csw.ps1`, which stay

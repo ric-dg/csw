@@ -24,12 +24,15 @@ cmd_doctor() {
 	echo "accounts in $ROOT:"
 	[ -n "$ACCOUNTS" ] || echo "  (none: csw add NAME)"
 	for a in $ACCOUNTS; do
-		if [ -e "$ROOT/$a/$LOCAL_MARK" ]; then l=local; elif [ -s "$ROOT/$a/.credentials.json" ]; then l=yes; else l=NO; fi
+		if [ -e "$ROOT/$a/$LOCAL_MARK" ]; then l=local; else
+			login_where "$a"
+			case $WHERE in file) l=yes ;; keychain) l=keychain ;; *) l=NO ;; esac
+		fi
 		if unshared "$ROOT/$a"; then s=yes; else s=NO; fi
-		printf '  %-10s login:%-5s shared:%-4s%s\n' "$a" "$l" "$s" "$([ "$a" = "$CUR" ] && echo '  (current)' || true)"
+		printf '  %-10s login:%-8s shared:%-4s%s\n' "$a" "$l" "$s" "$([ "$a" = "$CUR" ] && echo '  (current)' || true)"
 		[ "$s" = yes ] || { echo "  PROBLEM  $a does not share: $UNSHARED (csw relink)"; bad=1; }
-		[ "$l" != NO ] || [ "$os" != Darwin ] ||
-			echo "  note     $a: on macOS Claude Code keeps logins in the Keychain unless it falls back to $a/.credentials.json, the only place csw can read"
+		[ "$l" != NO ] || [ "$os" != Darwin ] || [ "${CSW_KEYCHAIN-}" != 0 ] ||
+			echo "  note     $a: CSW_KEYCHAIN=0, so csw reads only $a/.credentials.json, not the Keychain"
 		# what relink could not merge (it clashed with the shared copy); a merged prompt history is expected there
 		for f in "$ROOT/$a/.unshared"/*; do
 			[ -e "$f" ] || continue
