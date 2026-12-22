@@ -5,6 +5,11 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- `~/.claude/rules/` (user rules) and `keybindings.json` are now shared like the other
+  items: before, an account never saw the user's rules. `csw relink` (or the next
+  `csw run`) adds the links to existing accounts.
+
 ### Added
 - macOS Keychain logins (#16). When Claude Code keeps an account's login in the Keychain
   (and deletes `.credentials.json`), csw now reads it there: `csw ls` shows its usage,

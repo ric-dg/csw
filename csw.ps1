@@ -25,7 +25,7 @@
 #
 # How it works: same layout as the POSIX csw, under %USERPROFILE%: each account is its
 # own CLAUDE_CONFIG_DIR in ~\.local\share\claude-accounts\NAME with its own login.
-# Conversations, memory, settings, skills and plugins there are links into ~\.claude
+# Conversations, memory, settings, rules, skills and plugins there are links into ~\.claude
 # (directory junctions: no admin rights or Developer Mode needed), so every account
 # can continue every conversation. Nothing is copied between accounts. Expired logins
 # are refreshed under Claude Code's own lock protocol; tokens never appear on a
@@ -51,8 +51,8 @@ $TOKEN_URL = if ($env:CSW_TOKEN_URL) { $env:CSW_TOKEN_URL } else { 'https://plat
 $USAGE_URL = if ($env:CSW_USAGE_URL) { $env:CSW_USAGE_URL } else { 'https://api.anthropic.com/api/oauth/usage' }
 $CLIENT_ID = '9d1c250a-e61b-44d9-88ed-5944d1962f5e' # Claude Code's public OAuth client id
 $BETA = 'oauth-2025-04-20'
-$SHARE_DIRS = 'projects file-history session-env todos plans skills agents commands output-styles plugins paste-cache'.Split(' ')
-$SHARE_FILES = 'history.jsonl settings.json CLAUDE.md'.Split(' ')
+$SHARE_DIRS = 'projects file-history session-env todos plans skills agents commands rules output-styles plugins paste-cache'.Split(' ')
+$SHARE_FILES = 'history.jsonl settings.json CLAUDE.md keybindings.json'.Split(' ')
 $LOCAL_MARK = '.csw-local' # in an account folder: a local-model account (csw add NAME --local); line 1 = its URLs or empty
 $UTC = $false
 $Utf8 = New-Object System.Text.UTF8Encoding($false)

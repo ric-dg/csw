@@ -79,6 +79,9 @@ run_suite() { # run_suite SHELL CLIENT: runs in a subshell; prints its own count
 	for a in x y z w; do c add "$a" >/dev/null; done
 	check "add creates private dirs" [ "$(mode "$R/x")" = 700 ]
 	check "add links projects to the shared dir" [ "$(readlink "$R/y/projects")" = "$W/shared/projects" ]
+	check "add links the user rules (~/.claude/rules) too" [ "$(readlink "$R/y/rules")" = "$W/shared/rules" ]
+	echo '{}' >"$W/shared/keybindings.json" && c relink >/dev/null
+	check "relink shares keybindings.json once it exists" [ "$(readlink "$R/y/keybindings.json")" = "$W/shared/keybindings.json" ]
 	check "first account is current" [ "$(cat "$W/state/claude-accounts/current")" = x ]
 	creds "$R/x" SECRET-old REFRESH-x -100 # expired: must be refreshed
 	creds "$R/y" SECRET-busy REFRESH-y 3600
