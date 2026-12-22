@@ -115,6 +115,10 @@ main() {
 		# the saved choice, not load_current's fallback (which never names an account that is gone)
 		ans=
 		[ ! -r "$STATE/current" ] || read -r ans <"$STATE/current" || true
+		# a Keychain login belongs to the folder's path: a new account of the same name must not inherit it
+		if keychain_item "$2" && security delete-generic-password -a "$KC_USER" -s "$KC" >/dev/null 2>&1; then
+			echo "csw: removed $2's login from the Keychain"
+		fi
 		rm -rf "$d" "$d.lock" "$CACHE/$2.json"
 		[ "$ans" != "$2" ] || rm -f "$STATE/current"
 		echo "csw: forgot $2"

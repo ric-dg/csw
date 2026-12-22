@@ -33,9 +33,9 @@
 # refreshed under Claude Code's own lock protocol, and tokens never appear on a
 # command line (except with BusyBox wget, which csw warns about).
 #
-# Needs: a POSIX sh with `local` (dash, bash, BusyBox ash, zsh, mksh), Linux or WSL
-# (logins in ~/.claude*/.credentials.json; macOS only when Claude Code falls back to that
-# file instead of the Keychain), claude, jq >= 1.6, and curl or wget.
+# Needs: a POSIX sh with `local` (dash, bash, BusyBox ash, zsh, mksh), Linux, WSL or macOS
+# (logins in ~/.claude*/.credentials.json, or on macOS in the Keychain), claude,
+# jq >= 1.6, and curl or wget.
 # Optional: fzf. Uses the same unofficial endpoints as Claude Code's /usage.
 # Not affiliated with Anthropic. MIT licence. https://github.com/ric-dg/csw
 set -eu

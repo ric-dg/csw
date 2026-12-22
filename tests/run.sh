@@ -38,7 +38,7 @@ ago() { # touch -t stamp for N seconds ago (GNU and BusyBox date -d @, BSD date 
 # a bin dir with real tools, minus any HTTP client (each run adds exactly one fake)
 BASE=$(mktemp -d)
 for t in sh dash bash date cat jq sed grep awk sort head cut tr mktemp mkdir rmdir rm mv cp chmod stat \
-	kill ln basename dirname env sleep ls find touch wc printf readlink tail true sha256sum fish cmp zsh; do
+	kill ln basename dirname env sleep ls find touch wc printf readlink tail true sha256sum fish cmp zsh od; do
 	p=$(command -v "$t" 2>/dev/null) && ln -s "$p" "$BASE/$t"
 done
 ln -s "$FAKES/claude" "$BASE/claude"
@@ -257,6 +257,37 @@ EOF
 	check "rm keeps an account's set-aside files" sh -c 'grep -qx mine "$0"/removed/m.*/projects.*/-home-p/clash.jsonl' "$W/state/claude-accounts"
 	check "rm of the current account clears the choice" [ ! -e "$W/state/claude-accounts/current" ]
 	c use x >/dev/null
+
+	# macOS Keychain logins (a fake `security`): read, refresh written back on stdin, doctor, rm
+	ln -s "$FAKES/security" "$W/bin/security"
+	c add kc >/dev/null
+	h=$(printf %s "$R/kc" | sha256sum | cut -c1-8)
+	kcf="$W/fake/keychain/tester@Claude Code-credentials-$h"
+	mkdir -p "$W/fake/keychain"
+	creds "$W" SECRET-kcold REFRESH-kc -100
+	jq -cj '. + {mcpOAuth: {s: {accessToken: "MCP-KEEP"}}}' "$W/.credentials.json" >"$kcf" && rm "$W/.credentials.json"
+	: >"$W/fake/security-argv"
+	out=$(USER=tester CSW_TTL=0 c ls 2>/dev/null)
+	check "ls reads a Keychain login (expired: refreshed first)" has_text "$out" '^. kc .*10%'
+	check "the refreshed login is written back to the Keychain item" grep -q SECRET-fresh "$kcf"
+	check "the Keychain item gets the rotated refresh token" grep -q REFRESH-rotated "$kcf"
+	check "a Keychain write keeps the item's other keys" grep -q MCP-KEEP "$kcf"
+	check "no token on security's command line" fails_text "$(cat "$W/fake/security-argv")" 'SECRET\|REFRESH\|MCP'
+	check "a Keychain login creates no login file" [ ! -e "$R/kc/.credentials.json" ]
+	check "no temp copy of a Keychain login left" [ -z "$(find "$R/kc" -name '.refresh.*')" ]
+	check "doctor shows a Keychain login" has_text "$(USER=tester HOME=$W/home c doctor 2>&1)" '^  kc  *login:keychain'
+	check "CSW_KEYCHAIN=0 reads no Keychain" has_text "$(USER=tester CSW_KEYCHAIN=0 CSW_TTL=0 c ls 2>/dev/null)" '^. kc .*not logged in'
+	check "the Keychain item is per user" has_text "$(USER=other CSW_TTL=0 c ls 2>/dev/null)" '^. kc .*not logged in'
+	creds "$W" SECRET-kcstuck REFRESH-kc -100
+	jq -cj . "$W/.credentials.json" >"$kcf" && rm "$W/.credentials.json"
+	USER=tester FAKE_SECURITY_NOWRITE=1 CSW_TTL=0 c ls >/dev/null 2>&1
+	check "a Keychain write that does not stick is not trusted" grep -q SECRET-kcstuck "$kcf"
+	check "...and the server's new login is kept for recovery" sh -c 'ls "$0"/.refresh-reply.*.json' "$R/kc"
+	rm -f "$R/kc"/.refresh-reply.*.json
+	echo kc | USER=tester c rm kc >"$W/out" 2>&1
+	check "rm removes the account's Keychain login" [ ! -e "$kcf" ]
+	check "rm says it removed the Keychain login" grep -q 'removed kc.s login from the Keychain' "$W/out"
+	rm -f "$W/bin/security"
 
 	# refresh: a 2xx reply without a usable token is never saved as the login
 	for reply in empty notoken; do

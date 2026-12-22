@@ -14,6 +14,7 @@ names on both sides (`src/sh/30-shared.sh` and `src/ps1/30-shared.ps1` do the sa
 20-accounts account list, current   70-display  rows, table, best        82-init    the claude function
 30-shared  links into ~/.claude     75-local    local-model accounts     83-doctor  csw doctor
 40-http    curl / wget                                                   90-main    help, dispatch
+45-login   login file or macOS Keychain (sh only: Windows has no Keychain part)
 ```
 
 `sh tools/build.sh` joins them into `csw` and `csw.ps1` (name order, one blank line

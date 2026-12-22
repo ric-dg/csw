@@ -1,7 +1,7 @@
 # --- login refresh (Claude Code's proper-lockfile protocol) -------------------
 # A lock is a directory; a holder older than 60 s is stale. Claude Code takes
 # <config>/.oauth_refresh.lock and then the legacy <config>.lock, re-reads the
-# credentials, refreshes and saves. Doing the same means a running session and csw
+# credentials (file or Keychain, see login_open), refreshes and saves. Doing the same means a running session and csw
 # never refresh the same login at once.
 lock() {
 	local i=0 m
@@ -21,10 +21,10 @@ login_state() {
 }
 
 refresh() {
-	local d=$ROOT/$1 c=$ROOT/$1/.credentials.json rc=0 st tmp f p keep
+	local d=$ROOT/$1 rc=0 st tmp f p keep
 	lock "$d/.oauth_refresh.lock" || return 1
 	if ! lock "$d.lock"; then unlock "$d/.oauth_refresh.lock"; return 1; fi
-	st=$(login_state "$c") || st=expiring
+	if login_open "$1"; then st=$(login_state "$LOGIN") || st=expiring; else st=gone rc=1; fi
 	if [ "${st%% *}" = expiring ]; then # still expiring after taking the lock (Claude may have just refreshed)
 		# temp files a killed csw left (they hold tokens): only those of processes that are gone
 		for f in "$d"/.refresh.*.*; do
@@ -35,7 +35,7 @@ refresh() {
 		tmp=$d/.refresh.$$
 		echo 'Content-Type: application/json' >"$tmp.headers"
 		if jq -c --arg id "$CLIENT_ID" \
-			'{grant_type: "refresh_token", refresh_token: .claudeAiOauth.refreshToken, client_id: $id}' "$c" >"$tmp.request" &&
+			'{grant_type: "refresh_token", refresh_token: .claudeAiOauth.refreshToken, client_id: $id}' "$LOGIN" >"$tmp.request" &&
 			http "$TOKEN_URL" "$tmp.headers" "$tmp.request" >"$tmp.response" 2>/dev/null; then
 			# a 2xx reply without a usable token (empty, an error object) must never be saved as the login
 			if jq --slurpfile r "$tmp.response" '
@@ -44,8 +44,8 @@ refresh() {
 				| .claudeAiOauth.accessToken = $t.access_token
 				| .claudeAiOauth.expiresAt = ((now + $t.expires_in) * 1000 | floor)
 				| if $t.refresh_token then .claudeAiOauth.refreshToken = $t.refresh_token else . end
-				| if $t.scope then .claudeAiOauth.scopes = ($t.scope | split(" ")) else . end' "$c" >"$tmp.new" 2>/dev/null &&
-				[ -s "$tmp.new" ] && chmod 600 "$tmp.new" && mv "$tmp.new" "$c"; then # atomic replace
+				| if $t.scope then .claudeAiOauth.scopes = ($t.scope | split(" ")) else . end' "$LOGIN" >"$tmp.new" 2>/dev/null &&
+				[ -s "$tmp.new" ] && login_save "$tmp.new"; then
 				:
 			else
 				rc=1
@@ -60,6 +60,7 @@ refresh() {
 		fi
 		rm -f "$tmp.headers" "$tmp.request" "$tmp.response" "$tmp.new"
 	fi
+	[ "$st" = gone ] || login_close
 	unlock "$d.lock"
 	unlock "$d/.oauth_refresh.lock"
 	return $rc
