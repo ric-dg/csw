@@ -79,7 +79,7 @@ For scripts, the switches replace the questions: `-AddToPath`, `-AddProfile`, `-
 From a clone: `pwsh -File install.ps1 -From .`. Then `csw add work`, `csw ls`, as below.
 
 - Shared history uses **directory junctions** (no admin, no Developer Mode). The
-  three shared files (`history.jsonl`, `settings.json`, `CLAUDE.md`) become symlinks if
+  shared files (`history.jsonl`, `settings.json`, `CLAUDE.md`, `keybindings.json`) become symlinks if
   Windows lets you create them (Developer Mode), otherwise hard links on the same drive.
   A hard link breaks if a program replaces the file instead of writing into it; `csw
   relink` (or the next `csw run`) re-shares it.
@@ -143,7 +143,7 @@ well-defined work and keep the judgment calls for a Claude account.
 
 ```
 ~/.claude/                          shared: projects (conversations, memory), history,
-                                    settings, skills, plugins, ...
+                                    settings, rules, skills, plugins, keybindings, ...
 ~/.local/share/claude-accounts/
   work/      .credentials.json      its own login (mode 600, dir 700)
              .claude.json           its own account config

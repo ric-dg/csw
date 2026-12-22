@@ -155,6 +155,9 @@ try {
 		Check 'junction points at the shared dir' (@($pj.Target)[0] -eq "$W\shared\projects")
 		Check 'junction shows shared content' ((Get-Content "$R\y\projects\canary.txt") -eq 'keep me')
 		Check 'settings.json is shared' ((Get-Content "$R\y\settings.json" -Raw) -eq '{"theme":"dark"}')
+		Check 'the user rules folder is shared' ((Get-Item "$R\y\rules" -Force).LinkType -eq 'Junction')
+		[IO.File]::WriteAllText("$W\shared\keybindings.json", '{"k":1}'); $null = C relink
+		Check 'relink shares keybindings.json once it exists' ((Get-Content "$R\y\keybindings.json" -Raw) -eq '{"k":1}')
 		Check 'first account is current' ((Get-Content "$W\state\claude-accounts\current" -Raw).Trim() -eq 'x')
 		Check 'add existing fails' (Fails add x)
 		Creds "$R\x" 'SECRET-old' 'REFRESH-x' -100 # expired: must be refreshed
