@@ -14,7 +14,7 @@ box here when the issue closes. Milestone: [0.4.0](https://github.com/ric-dg/csw
 
 Ideas from [claude-swap](https://github.com/realiti4/claude-swap) (MIT), fitted to csw.
 
-- [ ] Split the source into modules, built into the single `csw` file (see Structure below)
+- [x] Split the source into modules, built into the single `csw` and `csw.ps1` (see Structure below)
 - [ ] #13 `csw config`: one settings file and command
 - [ ] #14 Detailed view: coloured bars, plan, login expiry, per-model rows, pace
 - [ ] #15 The picker as a live dashboard
@@ -37,13 +37,14 @@ Ideas from [claude-swap](https://github.com/realiti4/claude-swap) (MIT), fitted 
 | #16 Keychain | planned | n/a (macOS only) |
 | #17 auto controls | planned | planned |
 
-## Structure (planned)
+## Structure
 
 ```
-src/sh/       NN-name.sh: header+help, helpers, accounts, links, http, refresh, usage, render, config, commands, main
-src/ps1/      the same split for csw.ps1
-tools/build   concatenates src/ into csw and csw.ps1 (no other change; header and help stay first)
+src/sh/       00-header 10-helpers 20-accounts 30-shared 40-http 50-refresh 60-usage 70-display 75-local
+              80-run 81-pick 82-init 83-doctor 90-main (.sh)
+src/ps1/      the same names (.ps1)
+tools/build.sh   joins src/ into csw and csw.ps1 (name order, one blank line between files)
 ```
 
 `csw` and `csw.ps1` stay committed and stay one file each, so the installers, release checksums and the
-`claude` fast path do not change. CI runs `tools/build` and fails if the committed files differ.
+`claude` fast path do not change. CI runs `sh tools/build.sh --check` and fails if the committed files differ.

@@ -5,6 +5,13 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+- The source is split by topic under `src/sh/` and `src/ps1/` (same file names on both
+  sides); `tools/build.sh` joins them into the single `csw` and `csw.ps1`, which stay
+  committed and installed as before. CI fails if they differ from what `src/` builds.
+- The daily upstream check now updates the copied Claude Code values in `csw.ps1` too
+  (it only patched `csw` before).
+
 ## [0.3.1] - 2026-12-18
 
 ### Fixed

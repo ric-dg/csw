@@ -61,9 +61,11 @@ LOCAL_MARK=.csw-local # in an account folder: a local-model account (csw add NAM
 # $(...), use shell builtins (read, case, glob, kill -0), and batch the external
 # tools: one stat and one jq for all accounts, not one per account.
 
-# --- helpers -----------------------------------------------------------------
+# --- helpers ------------------------------------------------------------------
 die() { printf 'csw: %s\n' "$*" >&2; exit 1; }
+
 warn() { printf 'csw: %s\n' "$*" >&2; }
+
 has() { command -v "$1" >/dev/null 2>&1; }
 
 # comma-separated http(s)://host[:port]: a local account's Ollama servers. Builtins only (no forks)
@@ -116,6 +118,7 @@ need() { # need CMD...: stop with the exact install command if any is missing
 # Pick the HTTP client once (inherited by the parallel fetches): curl, then GNU wget,
 # then BusyBox wget. Warns here, in the foreground, about BusyBox's argv headers.
 CSW_HTTP=''
+
 need_http() {
 	[ -z "$CSW_HTTP" ] || return 0
 	if has curl; then CSW_HTTP=curl
@@ -130,9 +133,9 @@ need_http() {
 
 need_net() { need jq; need_http; } # jq's version is checked by `csw doctor`, not on every run
 
-# --- accounts (results in globals: no subshell forks) --------------------------
 ACCOUNTS='' ACCOUNTS_LOADED='' CUR=''
 
+# --- accounts (results in globals: no subshell forks) -------------------------
 load_accounts() { # ACCOUNTS = space-separated names (names never contain spaces)
 	local d
 	[ -z "$ACCOUNTS_LOADED" ] || return 0
@@ -179,7 +182,7 @@ in_use() {
 	return 1
 }
 
-# --- shared data ---------------------------------------------------------------
+# --- shared data --------------------------------------------------------------
 # share DIR ITEM: point DIR/ITEM at the shared copy. An account's own folder (a former standalone config dir, or
 # Claude Code run before csw linked it) is merged in first, so its conversations stay listed in every account; only
 # what clashes with the shared copy is kept aside, under DIR/.unshared/ (csw doctor lists it, csw rm keeps it).
@@ -283,7 +286,7 @@ unshared() {
 	[ -z "$UNSHARED" ]
 }
 
-# --- HTTP --------------------------------------------------------------------
+# --- HTTP ---------------------------------------------------------------------
 # http URL HEADERS_FILE [BODY_FILE]: GET (or POST the body) and print the response.
 # Headers and body come from private files, never argv, so tokens stay out of ps
 # (GNU wget gets them through a private --config file; BusyBox wget can only take
@@ -317,7 +320,7 @@ http() {
 	esac
 }
 
-# --- login refresh (Claude Code's proper-lockfile protocol) --------------------
+# --- login refresh (Claude Code's proper-lockfile protocol) -------------------
 # A lock is a directory; a holder older than 60 s is stale. Claude Code takes
 # <config>/.oauth_refresh.lock and then the legacy <config>.lock, re-reads the
 # credentials, refreshes and saves. Doing the same means a running session and csw
@@ -331,6 +334,7 @@ lock() {
 		if [ $(($(date +%s) - m)) -gt 60 ]; then rmdir "$1" 2>/dev/null || true; else sleep 1; fi
 	done
 }
+
 unlock() { rmdir "$1" 2>/dev/null || true; }
 
 # "expiring TOKEN" or "ok TOKEN" for a login file, in one jq call using jq's own clock
@@ -383,7 +387,7 @@ refresh() {
 	return $rc
 }
 
-# --- usage -------------------------------------------------------------------
+# --- usage readings (fetch, cache, auto-switch counts) ------------------------
 # readings are written to a temp file and renamed, so a concurrent ls (watch, a picker reload) never reads half of one
 err_json() { printf '{"error":"%s"}\n' "$2" >"$1.$$.tmp" && mv -f "$1.$$.tmp" "$1"; }
 
@@ -451,6 +455,7 @@ EOF
 	wait
 }
 
+# --- display (rows, table, time zone, best account) ---------------------------
 # one TSV row per account (name 5h% 5h-reset 7d% 7d-reset per-model note), one jq call for all.
 # per-model = the reply's weekly_scoped limits (e.g. "Fable 3%"), by display name, so a
 # model Anthropic adds later shows up too; "-" when the account has none.
@@ -509,6 +514,44 @@ tz_note() {
 		"$name" "${off%??}" "${off#???}" "$hm" $((m / 60)) $((m % 60))
 }
 
+table() { # table [color]
+	rows | awk -F '\t' -v color="${1-}" '
+		# buffer the rows: the MODEL 7-DAY column only appears if some account has one
+		{ row[NR] = $0; if ($6 != "-") scoped = 1 }
+		END {
+			printf "  %-10s %-15s %-20s  %-15s %-20s  ", "ACCOUNT", "5-HOUR", "RESETS", "7-DAY", "RESETS"
+			if (scoped) printf "%-14s", "MODEL 7-DAY"
+			printf "\n"
+			if (NR == 0) print "  (no accounts yet: csw add NAME)"
+			for (i = 1; i <= NR; i++) {
+				split(row[i], f, "\t")
+				mark = (f[7] ~ /current/) ? "*" : " "
+				printf "%s %-10s %s %4s  %-20s  %s %4s  %-20s  ", mark, f[1],
+					col(f[2], bar(f[2])), f[2], f[3], col(f[4], bar(f[4])), f[4], f[5]
+				if (scoped) printf "%-14s", f[6]
+				printf "%s\n", f[7]
+			}
+		}
+		function bar(p,  n, s, i) { if (p == "-") return "          "; n = int(p / 10 + 0.5); s = "";
+			for (i = 0; i < 10; i++) s = s (i < n ? "#" : "."); return s }
+		function col(p, s) { if (color == "" || p == "-") return s;
+			p += 0; return (p >= 80 ? "\033[31m" : p >= 50 ? "\033[33m" : "\033[32m") s "\033[0m" }
+'
+}
+
+best() { # print the logged-in account with the lowest 5h use (ties: lowest 7d), one jq call
+	local a
+	load_accounts
+	set --
+	for a in $ACCOUNTS; do [ ! -s "$CACHE/$a.json" ] || set -- "$@" "$CACHE/$a.json"; done
+	[ $# -gt 0 ] || return 0
+	jq -rn '[inputs as $d | (input_filename | sub(".*/"; "") | sub("\\.json$"; "")) as $a | $d
+		| select(.error == null and (.five_hour.utilization // null) != null and (.seven_day.utilization // 0) < 100)
+		| {a: $a, u: .five_hour.utilization, w: (.seven_day.utilization // 0)}]
+		| sort_by(.u, .w) | .[0].a // empty' "$@"
+}
+
+# --- local-model accounts (Ollama via local-llm) ------------------------------
 # claude-local = Claude Code on a local Ollama model (`local-llm code`, a separate tool from the
 # claude-best-practices kit): when local-llm is installed, ls ends with one line saying which model
 # answers. Asked while the readings are fetched (fetch_all's wait covers it); CSW_LOCAL=0 hides it.
@@ -579,44 +622,7 @@ pick_local() {
 	exec local-llm code
 }
 
-table() { # table [color]
-	rows | awk -F '\t' -v color="${1-}" '
-		# buffer the rows: the MODEL 7-DAY column only appears if some account has one
-		{ row[NR] = $0; if ($6 != "-") scoped = 1 }
-		END {
-			printf "  %-10s %-15s %-20s  %-15s %-20s  ", "ACCOUNT", "5-HOUR", "RESETS", "7-DAY", "RESETS"
-			if (scoped) printf "%-14s", "MODEL 7-DAY"
-			printf "\n"
-			if (NR == 0) print "  (no accounts yet: csw add NAME)"
-			for (i = 1; i <= NR; i++) {
-				split(row[i], f, "\t")
-				mark = (f[7] ~ /current/) ? "*" : " "
-				printf "%s %-10s %s %4s  %-20s  %s %4s  %-20s  ", mark, f[1],
-					col(f[2], bar(f[2])), f[2], f[3], col(f[4], bar(f[4])), f[4], f[5]
-				if (scoped) printf "%-14s", f[6]
-				printf "%s\n", f[7]
-			}
-		}
-		function bar(p,  n, s, i) { if (p == "-") return "          "; n = int(p / 10 + 0.5); s = "";
-			for (i = 0; i < 10; i++) s = s (i < n ? "#" : "."); return s }
-		function col(p, s) { if (color == "" || p == "-") return s;
-			p += 0; return (p >= 80 ? "\033[31m" : p >= 50 ? "\033[33m" : "\033[32m") s "\033[0m" }
-'
-}
-
-best() { # print the logged-in account with the lowest 5h use (ties: lowest 7d), one jq call
-	local a
-	load_accounts
-	set --
-	for a in $ACCOUNTS; do [ ! -s "$CACHE/$a.json" ] || set -- "$@" "$CACHE/$a.json"; done
-	[ $# -gt 0 ] || return 0
-	jq -rn '[inputs as $d | (input_filename | sub(".*/"; "") | sub("\\.json$"; "")) as $a | $d
-		| select(.error == null and (.five_hour.utilization // null) != null and (.seven_day.utilization // 0) < 100)
-		| {a: $a, u: .five_hour.utilization, w: (.seven_day.utilization // 0)}]
-		| sort_by(.u, .w) | .[0].a // empty' "$@"
-}
-
-# --- commands ----------------------------------------------------------------
+# --- csw run ------------------------------------------------------------------
 cmd_run() {
 	local cur th u b a o m
 	load_current
@@ -667,6 +673,7 @@ cmd_run() {
 	exec claude "$@"
 }
 
+# --- the picker ---------------------------------------------------------------
 cmd_pick() {
 	local me out key a
 	need_net
@@ -709,6 +716,7 @@ $(tz_note)" \
 	fi
 }
 
+# --- csw init (the fast `claude` function) ------------------------------------
 # `csw init SHELL` prints a `claude` function. With auto-switch off and the current
 # account set up, it starts Claude directly using only shell builtins, without
 # starting csw at all. Otherwise it hands over to `csw run`.
@@ -753,6 +761,7 @@ EOF
 	esac
 }
 
+# --- csw doctor ---------------------------------------------------------------
 cmd_doctor() {
 	local c v bad=0 a f l s os
 	echo "csw $CSW_VERSION"
@@ -816,6 +825,7 @@ cmd_doctor() {
 	[ "$bad" = 0 ] && echo "all good" || return 1
 }
 
+# --- help and command dispatch ------------------------------------------------
 usage() { sed -n '4,/^set -eu/p' "$(self)" | sed '$d; s/^# \{0,1\}//'; }
 
 main() {

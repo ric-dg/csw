@@ -3,9 +3,27 @@
 Thanks for helping. csw is deliberately small: one POSIX `sh` file, no runtime beyond
 `jq` and `curl`/`wget`.
 
+## Where the code lives
+
+Edit `src/`, not `csw` or `csw.ps1`. Each script is split by topic, with the same file
+names on both sides (`src/sh/30-shared.sh` and `src/ps1/30-shared.ps1` do the same job):
+
+```
+00-header  help text, constants     50-refresh  login refresh, locks     80-run     csw run
+10-helpers small helpers            60-usage    usage readings           81-pick    the picker
+20-accounts account list, current   70-display  rows, table, best        82-init    the claude function
+30-shared  links into ~/.claude     75-local    local-model accounts     83-doctor  csw doctor
+40-http    curl / wget                                                   90-main    help, dispatch
+```
+
+`sh tools/build.sh` joins them into `csw` and `csw.ps1` (name order, one blank line
+between files). Both are committed, so installs stay one file each; CI fails if they
+differ from what `src/` builds. A new topic is a new numbered file.
+
 ## Before you open a PR
 
 ```sh
+sh tools/build.sh    # after editing src/
 shellcheck csw install.sh tests/*.sh tests/fakes/* tools/*.sh
 tests/run.sh          # needs dash and bash; busybox and fish are used if present
 tests/upstream-values.sh   # the Claude Code value reader, on made-up binaries (python3)
