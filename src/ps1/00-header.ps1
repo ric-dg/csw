@@ -38,7 +38,7 @@
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$CSW_VERSION = '0.3.2'
+$CSW_VERSION = '0.3.3'
 $HomeDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
 function Get-Dir($xdg, $rel) { $b = if ($xdg) { $xdg } else { Join-Path $HomeDir $rel }; Join-Path $b 'claude-accounts' }
 $SHARED = if ($env:CSW_SHARED) { $env:CSW_SHARED } else { Join-Path $HomeDir '.claude' }
