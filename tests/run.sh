@@ -309,6 +309,14 @@ EOF
 	check "ls keeps a live process's header file" [ -e "$W/cache/claude-accounts/.headers.x.$live" ]
 	kill "$live" 2>/dev/null; wait "$live" 2>/dev/null
 	rm -f "$W/cache/claude-accounts/.headers.x.$live"
+	# a host the fake endpoint does not know fails like a failed name lookup (curl exit 6); wget has no such code
+	out=$(CSW_TTL=0 CSW_USAGE_URL=http://nohost.invalid/stats c ls 2>/dev/null)
+	if [ "$CLIENT" = curl ]; then
+		check "ls names a failed name lookup (curl exit 6)" has_text "$out" '^. x .*usage unavailable (DNS: cannot resolve nohost.invalid)'
+	else
+		check "ls keeps the general message when wget fails" has_text "$out" '^. x .*usage unavailable (network or rate limit)'
+	fi
+	rm -f "$W/cache/claude-accounts"/*.json # the next tests read real readings
 
 	# best / use / auto / run
 	check "best picks the emptiest account" has_text "$(c best)" 'now using x'

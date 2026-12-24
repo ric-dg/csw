@@ -168,6 +168,10 @@ well-defined work and keep the judgment calls for a Claude account.
   in a project folder and each account asks once.
 - **Usage:** `GET https://api.anthropic.com/api/oauth/usage` with the account's access
   token (`anthropic-beta: oauth-2025-04-20`). All accounts are fetched in parallel.
+  A failed request shows as "usage unavailable": "(DNS: cannot resolve …)" when the
+  name lookup failed on this machine (curl or Windows; on macOS a stale entry clears with
+  `sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder`), otherwise "(network or
+  rate limit)".
 - **Refresh:** when a login is about to expire, csw takes the same directory locks
   Claude Code uses (`<config>/.oauth_refresh.lock`, then `<config>.lock`; stale after
   60 s). It re-reads the login, and if a running Claude refreshed it meanwhile, does
