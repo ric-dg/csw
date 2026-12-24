@@ -3,7 +3,7 @@
 err_json() { printf '{"error":"%s"}\n' "$2" >"$1.$$.tmp" && mv -f "$1.$$.tmp" "$1"; }
 
 fetch() { # fetch NAME: refresh the login if needed and store the usage reading
-	local a=$1 out=$CACHE/$1.json st tok hf
+	local a=$1 out=$CACHE/$1.json st tok hf rc host
 	if [ -e "$ROOT/$a/$LOCAL_MARK" ]; then local_json "$out" "$a"; return 0; fi
 	if ! login_open "$a"; then err_json "$out" "not logged in (csw login $a)"; return 0; fi
 	st=$(login_state "$LOGIN") || st='ok '
@@ -17,11 +17,19 @@ fetch() { # fetch NAME: refresh the login if needed and store the usage reading
 	# printf is a builtin, so the token reaches the private header file without argv
 	hf=$CACHE/.headers.$a.$$
 	printf 'Authorization: Bearer %s\nanthropic-beta: %s\n' "$tok" "$BETA" >"$hf"
-	if http "$USAGE_URL" "$hf" >"$out.$$.tmp" 2>/dev/null && jq -e . "$out.$$.tmp" >/dev/null 2>&1; then
+	rc=0
+	http "$USAGE_URL" "$hf" >"$out.$$.tmp" 2>/dev/null || rc=$?
+	if [ "$rc" -eq 0 ] && jq -e . "$out.$$.tmp" >/dev/null 2>&1; then
 		mv -f "$out.$$.tmp" "$out"
 	else
 		rm -f "$out.$$.tmp"
-		err_json "$out" "usage unavailable (network or rate limit)"
+		# curl's exit 6 is a failed name lookup: a DNS problem on this machine, not the service (wget has no such code)
+		if [ "$CSW_HTTP:$rc" = curl:6 ]; then
+			host=${USAGE_URL#*://}
+			err_json "$out" "usage unavailable (DNS: cannot resolve ${host%%[/:]*})"
+		else
+			err_json "$out" "usage unavailable (network or rate limit)"
+		fi
 	fi
 	rm -f "$hf"
 }

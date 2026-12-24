@@ -403,6 +403,16 @@ function Write-Reading($file, $text) {
 
 function Write-Err($file, $msg) { Write-Reading $file ((@{ error = $msg } | ConvertTo-Json -Compress) + "`n") }
 
+# A failed name lookup somewhere in the exception chain: a DNS problem on this machine, not the service.
+# .NET (pwsh 7) reports a SocketException, .NET Framework (Windows PowerShell 5.1) a WebException.
+function Test-DnsFailure($e) {
+	for (; $e; $e = $e.InnerException) {
+		if ($e -is [Net.Sockets.SocketException] -and $e.SocketErrorCode -in 'HostNotFound', 'TryAgain', 'NoData') { return $true }
+		if ($e -is [Net.WebException] -and $e.Status -eq 'NameResolutionFailure') { return $true }
+	}
+	$false
+}
+
 # Refetch the readings (of every account, or of -Only's) that are missing or older than -MaxAge seconds (default
 # $TTL; all of them when <= 0), the requests in parallel. Refreshing a login happens first, one account at a time.
 function Update-Readings([string[]]$Only, $MaxAge = $TTL) {
@@ -432,7 +442,10 @@ function Update-Readings([string[]]$Only, $MaxAge = $TTL) {
 			$text = Receive-Response $pending[$a]
 			$null = $text | ConvertFrom-Json # must be JSON
 			Write-Reading $out $text
-		} catch { Write-Err $out 'usage unavailable (network or rate limit)' }
+		} catch {
+			if (Test-DnsFailure $_.Exception) { Write-Err $out "usage unavailable (DNS: cannot resolve $(([Uri]$USAGE_URL).Host))" }
+			else { Write-Err $out 'usage unavailable (network or rate limit)' }
+		}
 	}
 }
 

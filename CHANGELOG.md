@@ -5,6 +5,13 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+- `csw ls` names a failed name lookup: "usage unavailable (DNS: cannot resolve
+  api.anthropic.com)" instead of "network or rate limit", so a machine-side DNS problem
+  (such as a stale negative entry in the macOS DNS cache) is not mistaken for the
+  service. Detected from curl's exit code 6, and on Windows from .NET's lookup error;
+  with wget the general message stays.
+
 ## [0.3.2] - 2026-12-23
 
 ### Fixed

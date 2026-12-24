@@ -256,7 +256,12 @@ try {
 		Creds "$R\w" 'SECRET-fail' 'REFRESH-w' 3600
 		$env:CSW_TTL = '0'
 		$out = C ls
-		Check 'ls says usage unavailable on an HTTP error' (Has $out 'w .*usage unavailable')
+		Check 'ls says usage unavailable on an HTTP error' (Has $out 'w .*usage unavailable \(network or rate limit\)')
+		# .invalid never resolves (RFC 6761): the lookup fails on this machine, no request is sent
+		$env:CSW_USAGE_URL = 'https://nohost.invalid/stats'
+		$out = C ls
+		$env:CSW_USAGE_URL = "http://127.0.0.1:$port/usage"
+		Check 'ls names a failed name lookup' (Has $out 'x .*usage unavailable \(DNS: cannot resolve nohost\.invalid\)')
 		Creds "$R\x" 'SECRET-old2' 'REFRESH-x2' -100
 		$null = New-Item -ItemType Directory "$R\x\.oauth_refresh.lock"
 		(Get-Item "$R\x\.oauth_refresh.lock").LastWriteTime = (Get-Date).AddMinutes(-5)
