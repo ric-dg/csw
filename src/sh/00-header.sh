@@ -41,7 +41,7 @@
 set -eu
 umask 077 # everything csw creates (logins, caches, temp files) is private
 
-CSW_VERSION=0.3.2
+CSW_VERSION=0.3.3
 SHARED=${CSW_SHARED:-$HOME/.claude}
 ROOT=${XDG_DATA_HOME:-$HOME/.local/share}/claude-accounts
 STATE=${XDG_STATE_HOME:-$HOME/.local/state}/claude-accounts

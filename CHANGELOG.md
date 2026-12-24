@@ -5,6 +5,8 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-24
+
 ### Changed
 - `csw ls` names a failed name lookup: "usage unavailable (DNS: cannot resolve
   api.anthropic.com)" instead of "network or rate limit", so a machine-side DNS problem
